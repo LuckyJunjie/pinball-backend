@@ -10,7 +10,26 @@ import type {
   ScoreValidationRule,
   ServerConfigEntry,
 } from "../lib/types.ts";
-import { conflict, tooManyRequests, unauthorized } from "../lib/errors.ts";
+import type {
+  Replay,
+  ReplayCompleteInput,
+  ReplayCompleteResponse,
+  ReplayDownloadResponse,
+  ReplayInitInput,
+  ReplayInitResponse,
+} from "../lib/replay_types.ts";
+import type { ScoreSubmitInput, ScoreSubmitResponse } from "../lib/score_types.ts";
+import type { SaveGetResponse, SavePutInput, SavePutResponse } from "../lib/save_types.ts";
+import { etagForRevision, SaveRevisionConflictError, type PlayerSaveRecord } from "../lib/save_types.ts";
+import type {
+  GdprDeleteRequestResponse,
+  GdprDeleteStatusResponse,
+  GdprExportResponse,
+  GdprDeleteStatus,
+} from "../lib/gdpr_types.ts";
+import { GDPR_DELETE_SCHEDULED_MESSAGE, scheduledHardDeleteAt } from "../lib/gdpr_types.ts";
+import { badRequest, conflict, notFound, tooManyRequests, unauthorized } from "../lib/errors.ts";
+import { sha256Hex } from "../lib/hash.ts";
 import type {
   AuthCredentials,
   AuthRegisterInput,
@@ -37,6 +56,19 @@ export class MemoryStore implements Store {
   private boards = new Map<string, LeaderboardBoard>();
   private entries = new Map<string, LeaderboardEntry>();
   private rateLimits = new Map<string, RateLimitBucket>();
+  private replays = new Map<string, Replay>();
+  private replayBodies = new Map<string, Uint8Array>();
+  private uploadTokens = new Map<string, string>();
+  private playerSaves = new Map<string, PlayerSaveRecord>();
+  private saveRevisions = new Map<string, Array<{ id: string; revision: number; save_data: Record<string, unknown>; created_at: string }>>();
+  private gdprDeleteRequests = new Map<string, {
+    status: GdprDeleteStatus;
+    requested_at: string;
+    scheduled_hard_delete_at: string | null;
+    cancelled_at: string | null;
+    completed_at: string | null;
+    reason?: string;
+  }>();
   private clientVersionPolicy: ClientVersionPolicy = {
     min_supported_client_version: "1.1.0",
     recommended_client_version: "1.2.0",
@@ -84,6 +116,10 @@ export class MemoryStore implements Store {
       ["cloud_save_download_enabled", true],
       ["registration_enabled", true],
       ["maintenance_mode", false],
+      ["email_verification_enforced", false],
+      ["password_reset_enabled", true],
+      ["gdpr_export_enabled", true],
+      ["gdpr_delete_enabled", true],
     ];
     for (const [key, enabled] of flags) {
       this.featureFlags.set(key, { key, enabled, value: null, updated_at: nowIso() });
@@ -97,6 +133,16 @@ export class MemoryStore implements Store {
     this.serverConfig.set("score_submit_rate_limit_per_hour", {
       key: "score_submit_rate_limit_per_hour",
       value: 10,
+      updated_at: nowIso(),
+    });
+    this.serverConfig.set("score_hash_pepper", {
+      key: "score_hash_pepper",
+      value: "staging-dev-pepper-change-in-prod",
+      updated_at: nowIso(),
+    });
+    this.serverConfig.set("password_reset_rate_limit_per_hour", {
+      key: "password_reset_rate_limit_per_hour",
+      value: 3,
       updated_at: nowIso(),
     });
 
@@ -113,6 +159,7 @@ export class MemoryStore implements Store {
       id: demoUserId,
       email: "demo@pinball.test",
       password: "demo-password",
+      email_verified: true,
     });
     this.profiles.set(demoUserId, {
       id: demoUserId,
@@ -171,7 +218,12 @@ export class MemoryStore implements Store {
       throw conflict("email_exists", "Email already registered");
     }
     const userId = crypto.randomUUID();
-    this.users.set(input.email, { id: userId, email: input.email, password: input.password });
+    this.users.set(input.email, {
+      id: userId,
+      email: input.email,
+      password: input.password,
+      email_verified: false,
+    });
     this.profiles.set(userId, {
       id: userId,
       display_name: input.display_name.slice(0, 20),
@@ -213,14 +265,58 @@ export class MemoryStore implements Store {
       return null;
     }
     const user = [...this.users.values()].find((u) => u.id === userId);
-    return user ? { id: user.id, email: user.email } : null;
+    return user
+      ? { id: user.id, email: user.email, email_verified: user.email_verified }
+      : null;
   }
 
   async getProfile(userId: string): Promise<Profile | null> {
     return this.profiles.get(userId) ?? null;
   }
 
+  async isEmailVerified(userId: string): Promise<boolean> {
+    const user = [...this.users.values()].find((u) => u.id === userId);
+    return user?.email_verified ?? false;
+  }
+
+  async resendVerificationEmail(_userId: string, _email: string): Promise<{ ok: true }> {
+    return { ok: true };
+  }
+
+  async requestPasswordReset(_email: string, _redirectTo: string): Promise<{ ok: true }> {
+    return { ok: true };
+  }
+
+  async confirmPasswordReset(
+    accessToken: string,
+    refreshToken: string,
+    newPassword: string,
+  ): Promise<{ ok: true }> {
+    const userId = this.tokens.get(accessToken) ?? this.refreshTokens.get(refreshToken);
+    if (!userId) {
+      throw new Error("invalid_recovery_token");
+    }
+    const user = [...this.users.values()].find((u) => u.id === userId);
+    if (!user) {
+      throw new Error("invalid_recovery_token");
+    }
+    user.password = newPassword;
+    return { ok: true };
+  }
+
+  /** Test helper — simulates user clicking Supabase verification link. */
+  markEmailVerified(userId: string): void {
+    for (const user of this.users.values()) {
+      if (user.id === userId) {
+        user.email_verified = true;
+        return;
+      }
+    }
+    throw new Error(`User '${userId}' not found`);
+  }
+
   private issueSession(userId: string, email: string): AuthSession {
+    const user = [...this.users.values()].find((u) => u.id === userId);
     const accessToken = makeToken("access", userId);
     const refreshToken = makeToken("refresh", userId);
     this.tokens.set(accessToken, userId);
@@ -229,7 +325,11 @@ export class MemoryStore implements Store {
       access_token: accessToken,
       refresh_token: refreshToken,
       expires_in: 3600,
-      user: { id: userId, email },
+      user: {
+        id: userId,
+        email,
+        email_verified: user?.email_verified ?? false,
+      },
     };
   }
 
@@ -295,5 +395,393 @@ export class MemoryStore implements Store {
       throw tooManyRequests();
     }
     return existing.count;
+  }
+
+  /** Test helper — simulates client PUT to presigned upload URL. */
+  simulateReplayUpload(replayId: string, body: Uint8Array): void {
+    const replay = this.replays.get(replayId);
+    if (!replay) {
+      throw new Error(`Replay '${replayId}' not found`);
+    }
+    this.replayBodies.set(replay.storage_key, body);
+  }
+
+  async countUserReplays(userId: string): Promise<number> {
+    return [...this.replays.values()].filter((r) => r.user_id === userId).length;
+  }
+
+  async initReplay(userId: string, input: ReplayInitInput): Promise<ReplayInitResponse> {
+    const replayId = crypto.randomUUID();
+    const storageKey = `${userId}/${replayId}.json`;
+    const uploadToken = crypto.randomUUID();
+    const expiresAt = new Date(Date.now() + 900_000).toISOString();
+
+    this.replays.set(replayId, {
+      id: replayId,
+      user_id: userId,
+      run_id: input.run_id,
+      storage_key: storageKey,
+      size_bytes: input.size_bytes,
+      map_id: input.map_id,
+      duration_ms: 0,
+      engine_version: input.engine_version,
+      content_version: input.content_version,
+      score_claim: null,
+      input_hash: null,
+      canonical_hash: null,
+      validation_status: "pending",
+      visibility: "private",
+      share_token: null,
+      created_at: nowIso(),
+    });
+    this.uploadTokens.set(uploadToken, storageKey);
+
+    return {
+      replay_id: replayId,
+      upload_url: `https://memory-storage.test/upload/${uploadToken}`,
+      required_headers: { "Content-Type": "application/json" },
+      expires_at: expiresAt,
+    };
+  }
+
+  async completeReplay(
+    userId: string,
+    replayId: string,
+    input: ReplayCompleteInput,
+  ): Promise<ReplayCompleteResponse> {
+    const replay = this.replays.get(replayId);
+    if (!replay || replay.user_id !== userId) {
+      throw notFound(`Replay '${replayId}' not found`);
+    }
+    const body = this.replayBodies.get(replay.storage_key);
+    if (!body) {
+      throw badRequest("upload_missing", "Replay body was not uploaded");
+    }
+    const hash = await sha256Hex(body);
+    if (hash !== input.canonical_hash.toLowerCase()) {
+      throw badRequest("hash_mismatch", "canonical_hash does not match uploaded replay");
+    }
+
+    replay.duration_ms = input.duration_ms;
+    replay.score_claim = input.score_claim;
+    replay.input_hash = input.input_hash;
+    replay.canonical_hash = input.canonical_hash.toLowerCase();
+    replay.validation_status = "accepted";
+    replay.share_token = crypto.randomUUID().slice(0, 16);
+    this.replays.set(replayId, replay);
+
+    return {
+      replay_id: replayId,
+      validation_status: "accepted",
+      share_url: `https://pinball.example/r/${replayId}`,
+    };
+  }
+
+  async getReplay(userId: string | null, replayId: string): Promise<Replay | null> {
+    const replay = this.replays.get(replayId);
+    if (!replay) return null;
+    if (userId && replay.user_id !== userId && replay.visibility === "private") {
+      return null;
+    }
+    return replay;
+  }
+
+  async getReplayDownload(
+    userId: string | null,
+    replayId: string,
+  ): Promise<ReplayDownloadResponse | null> {
+    const replay = await this.getReplay(userId, replayId);
+    if (!replay || !this.replayBodies.has(replay.storage_key)) {
+      return null;
+    }
+    if (replay.validation_status !== "accepted") {
+      return null;
+    }
+    return {
+      download_url: `https://memory-storage.test/download/${replayId}`,
+      expires_at: new Date(Date.now() + 900_000).toISOString(),
+    };
+  }
+
+  async deleteReplay(userId: string, replayId: string): Promise<boolean> {
+    const replay = this.replays.get(replayId);
+    if (!replay || replay.user_id !== userId) {
+      return false;
+    }
+    this.replayBodies.delete(replay.storage_key);
+    this.replays.delete(replayId);
+    return true;
+  }
+
+  async getScoreValidationRule(mapId: string, mode: string): Promise<ScoreValidationRule | null> {
+    const rule = this.scoreRules.get(mapId);
+    if (!rule || rule.mode !== mode) {
+      return null;
+    }
+    return rule;
+  }
+
+  async findLeaderboardEntry(
+    userId: string,
+    boardId: string,
+    runId: string,
+  ): Promise<LeaderboardEntry | null> {
+    return [...this.entries.values()].find(
+      (e) => e.user_id === userId && e.board_id === boardId && e.run_id === runId,
+    ) ?? null;
+  }
+
+  async submitLeaderboardScore(
+    userId: string,
+    boardId: string,
+    replayRequired: boolean,
+    input: ScoreSubmitInput,
+  ): Promise<ScoreSubmitResponse> {
+    const entryId = crypto.randomUUID();
+    const submittedAt = nowIso();
+    const entry: LeaderboardEntry = {
+      id: entryId,
+      board_id: boardId,
+      user_id: userId,
+      run_id: input.run_id,
+      initials: input.initials,
+      score: input.score,
+      character_key: input.character_key,
+      map_id: input.map_id,
+      replay_id: input.replay_id,
+      replay_required: replayRequired,
+      validation_status: "accepted",
+      submitted_at: submittedAt,
+    };
+    this.entries.set(entryId, entry);
+
+    const rank = this.computeRank(boardId, entry);
+    return { entry_id: entryId, rank, validation_status: "accepted" };
+  }
+
+  private computeRank(boardId: string, entry: LeaderboardEntry): number {
+    const accepted = [...this.entries.values()].filter(
+      (e) => e.board_id === boardId && e.validation_status === "accepted",
+    );
+    return 1 + accepted.filter(
+      (e) =>
+        e.id !== entry.id &&
+        (e.score > entry.score ||
+          (e.score === entry.score && e.submitted_at < entry.submitted_at)),
+    ).length;
+  }
+
+  async getPlayerSave(userId: string): Promise<SaveGetResponse> {
+    const existing = this.playerSaves.get(userId);
+    if (!existing) {
+      return { save_data: {}, revision: 0, etag: etagForRevision(0) };
+    }
+    return {
+      save_data: existing.save_data,
+      revision: existing.revision,
+      etag: existing.etag,
+    };
+  }
+
+  async putPlayerSave(
+    userId: string,
+    expectedRevision: number,
+    input: SavePutInput,
+  ): Promise<SavePutResponse> {
+    const current = await this.getPlayerSave(userId);
+    if (expectedRevision !== current.revision) {
+      throw new SaveRevisionConflictError(current);
+    }
+
+    const nextRevision = current.revision + 1;
+    const record: PlayerSaveRecord = {
+      user_id: userId,
+      schema_version: input.schema_version,
+      save_data: input.save_data,
+      revision: nextRevision,
+      etag: etagForRevision(nextRevision),
+      device_id: input.device_id ?? null,
+      updated_at: nowIso(),
+    };
+    this.playerSaves.set(userId, record);
+    this.appendSaveRevision(userId, nextRevision, input.save_data);
+
+    return { revision: nextRevision, etag: record.etag };
+  }
+
+  private appendSaveRevision(
+    userId: string,
+    revision: number,
+    saveData: Record<string, unknown>,
+  ): void {
+    const history = this.saveRevisions.get(userId) ?? [];
+    history.unshift({
+      id: crypto.randomUUID(),
+      revision,
+      save_data: structuredClone(saveData),
+      created_at: nowIso(),
+    });
+    this.saveRevisions.set(userId, history.slice(0, 10));
+  }
+
+  /** Test helper: force a pending deletion to be due immediately. */
+  setScheduledHardDeleteAtForTest(userId: string, iso: string): void {
+    const record = this.gdprDeleteRequests.get(userId);
+    if (record) {
+      record.scheduled_hard_delete_at = iso;
+    }
+  }
+
+  private findUserRecord(userId: string): (AuthUser & { password: string }) | undefined {
+    return [...this.users.values()].find((user) => user.id === userId);
+  }
+
+  private deleteUserRecord(userId: string): void {
+    for (const [email, user] of this.users.entries()) {
+      if (user.id === userId) {
+        this.users.delete(email);
+        return;
+      }
+    }
+  }
+
+  async exportUserData(userId: string): Promise<GdprExportResponse> {
+    const userRecord = this.findUserRecord(userId);
+    if (!userRecord) {
+      throw notFound("User not found");
+    }
+    const profile = this.profiles.get(userId) ?? null;
+    const save = await this.getPlayerSave(userId);
+    const leaderboard_entries = [...this.entries.values()].filter((entry) => entry.user_id === userId);
+    const replays = [...this.replays.values()]
+      .filter((replay) => replay.user_id === userId)
+      .map(({ storage_key: _storageKey, ...meta }) => meta);
+
+    return {
+      exported_at: nowIso(),
+      user: {
+        id: userRecord.id,
+        email: userRecord.email,
+        email_verified: userRecord.email_verified,
+      },
+      profile,
+      save,
+      leaderboard_entries,
+      replays,
+    };
+  }
+
+  async requestAccountDeletion(userId: string, reason?: string): Promise<GdprDeleteRequestResponse> {
+    if (!this.findUserRecord(userId)) {
+      throw notFound("User not found");
+    }
+
+    const existing = this.gdprDeleteRequests.get(userId);
+    if (existing?.status === "pending_soft") {
+      return {
+        ok: true,
+        status: "pending_soft",
+        requested_at: existing.requested_at,
+        scheduled_hard_delete_at: existing.scheduled_hard_delete_at!,
+        message: GDPR_DELETE_SCHEDULED_MESSAGE,
+      };
+    }
+
+    const requested_at = nowIso();
+    const scheduled_hard_delete_at = scheduledHardDeleteAt();
+    this.gdprDeleteRequests.set(userId, {
+      status: "pending_soft",
+      requested_at,
+      scheduled_hard_delete_at,
+      cancelled_at: null,
+      completed_at: null,
+      reason,
+    });
+
+    return {
+      ok: true,
+      status: "pending_soft",
+      requested_at,
+      scheduled_hard_delete_at,
+      message: GDPR_DELETE_SCHEDULED_MESSAGE,
+    };
+  }
+
+  async cancelAccountDeletion(userId: string): Promise<boolean> {
+    const record = this.gdprDeleteRequests.get(userId);
+    if (!record || record.status !== "pending_soft") {
+      return false;
+    }
+    record.status = "cancelled";
+    record.cancelled_at = nowIso();
+    return true;
+  }
+
+  async getAccountDeletionStatus(userId: string): Promise<GdprDeleteStatusResponse | null> {
+    const record = this.gdprDeleteRequests.get(userId);
+    if (!record) {
+      return null;
+    }
+    return {
+      status: record.status,
+      requested_at: record.requested_at,
+      scheduled_hard_delete_at: record.scheduled_hard_delete_at,
+      cancelled_at: record.cancelled_at,
+      completed_at: record.completed_at,
+    };
+  }
+
+  async processDueAccountDeletions(now = new Date()): Promise<number> {
+    let processed = 0;
+    for (const [userId, record] of this.gdprDeleteRequests.entries()) {
+      if (record.status !== "pending_soft" || !record.scheduled_hard_delete_at) {
+        continue;
+      }
+      if (new Date(record.scheduled_hard_delete_at) > now) {
+        continue;
+      }
+      this.purgeUserData(userId);
+      record.status = "completed";
+      record.completed_at = nowIso();
+      processed++;
+    }
+    return processed;
+  }
+
+  async isAccountPendingDeletion(userId: string): Promise<boolean> {
+    const record = this.gdprDeleteRequests.get(userId);
+    return record?.status === "pending_soft";
+  }
+
+  private purgeUserData(userId: string): void {
+    this.deleteUserRecord(userId);
+    this.profiles.delete(userId);
+    this.playerSaves.delete(userId);
+    this.saveRevisions.delete(userId);
+
+    for (const [entryId, entry] of this.entries.entries()) {
+      if (entry.user_id === userId) {
+        this.entries.delete(entryId);
+      }
+    }
+
+    for (const [replayId, replay] of this.replays.entries()) {
+      if (replay.user_id === userId) {
+        this.replays.delete(replayId);
+        this.replayBodies.delete(replayId);
+      }
+    }
+
+    for (const [token, ownerId] of this.tokens.entries()) {
+      if (ownerId === userId) {
+        this.tokens.delete(token);
+      }
+    }
+
+    for (const [token, ownerId] of this.refreshTokens.entries()) {
+      if (ownerId === userId) {
+        this.refreshTokens.delete(token);
+      }
+    }
   }
 }

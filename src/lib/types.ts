@@ -66,6 +66,7 @@ export interface ClientVersionPolicy {
 export interface AuthUser {
   id: string;
   email: string;
+  email_verified: boolean;
 }
 
 export interface AuthSession {

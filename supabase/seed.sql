@@ -12,13 +12,21 @@ INSERT INTO feature_flags (key, enabled, value) VALUES
   ('cloud_save_upload_enabled', true, 'null'::jsonb),
   ('cloud_save_download_enabled', true, 'null'::jsonb),
   ('registration_enabled', true, 'null'::jsonb),
-  ('maintenance_mode', false, 'null'::jsonb)
+  ('maintenance_mode', false, 'null'::jsonb),
+  ('email_verification_enforced', false, 'null'::jsonb),
+  ('password_reset_enabled', true, 'null'::jsonb),
+  ('gdpr_export_enabled', true, 'null'::jsonb),
+  ('gdpr_delete_enabled', true, 'null'::jsonb)
 ON CONFLICT (key) DO NOTHING;
 
 INSERT INTO server_config (key, value) VALUES
   ('max_replays_per_user', '50'::jsonb),
   ('max_replay_size_kb', '512'::jsonb),
   ('score_submit_rate_limit_per_hour', '10'::jsonb),
+  ('replay_upload_rate_limit_per_hour', '20'::jsonb),
+  ('score_hash_pepper', '"staging-dev-pepper-change-in-prod"'::jsonb),
+  ('save_upload_rate_limit_per_hour', '60'::jsonb),
+  ('password_reset_rate_limit_per_hour', '3'::jsonb),
   ('environment', '"staging"'::jsonb)
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 

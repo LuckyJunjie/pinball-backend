@@ -1,5 +1,6 @@
 import type { ApiErrorBody } from "./types.ts";
 import { ApiError } from "./errors.ts";
+import { SaveRevisionConflictError } from "./save_types.ts";
 
 const JSON_HEADERS = {
   "content-type": "application/json; charset=utf-8",
@@ -12,6 +13,10 @@ export function jsonResponse(body: unknown, status = 200, extraHeaders: HeadersI
   });
 }
 
+export function emptyResponse(status = 204): Response {
+  return new Response(null, { status });
+}
+
 export function errorResponse(error: ApiError): Response {
   return jsonResponse(error.toBody(), error.status);
 }
@@ -19,6 +24,9 @@ export function errorResponse(error: ApiError): Response {
 export function handleError(error: unknown): Response {
   if (error instanceof ApiError) {
     return errorResponse(error);
+  }
+  if (error instanceof SaveRevisionConflictError) {
+    return jsonResponse(error.toBody(), error.status);
   }
   console.error("Unhandled error:", error);
   const body: ApiErrorBody = {

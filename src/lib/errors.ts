@@ -49,3 +49,11 @@ export function tooManyRequests(message = "Rate limit exceeded") {
 export function serviceUnavailable(message: string) {
   return new ApiError(503, "service_unavailable", message);
 }
+
+export function payloadTooLarge(code: string, message: string) {
+  return new ApiError(413, code, message);
+}
+
+export function insufficientStorage(message: string) {
+  return new ApiError(507, "replay_quota_exceeded", message);
+}

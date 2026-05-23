@@ -9,6 +9,21 @@ import type {
   ScoreValidationRule,
   ServerConfigEntry,
 } from "../lib/types.ts";
+import type {
+  Replay,
+  ReplayCompleteInput,
+  ReplayCompleteResponse,
+  ReplayDownloadResponse,
+  ReplayInitInput,
+  ReplayInitResponse,
+} from "../lib/replay_types.ts";
+import type { ScoreSubmitInput, ScoreSubmitResponse } from "../lib/score_types.ts";
+import type { SaveGetResponse, SavePutInput, SavePutResponse } from "../lib/save_types.ts";
+import type {
+  GdprDeleteRequestResponse,
+  GdprDeleteStatusResponse,
+  GdprExportResponse,
+} from "../lib/gdpr_types.ts";
 
 export interface RateLimitBucket {
   bucket_key: string;
@@ -37,6 +52,14 @@ export interface Store {
   logout(accessToken: string): Promise<void>;
   getUserFromToken(accessToken: string): Promise<AuthUser | null>;
   getProfile(userId: string): Promise<Profile | null>;
+  isEmailVerified(userId: string): Promise<boolean>;
+  resendVerificationEmail(userId: string, email: string): Promise<{ ok: true }>;
+  requestPasswordReset(email: string, redirectTo: string): Promise<{ ok: true }>;
+  confirmPasswordReset(
+    accessToken: string,
+    refreshToken: string,
+    newPassword: string,
+  ): Promise<{ ok: true }>;
 
   // Config (BL-018, BL-011a)
   listFeatureFlags(): Promise<FeatureFlag[]>;
@@ -57,18 +80,74 @@ export interface Store {
 
   // Rate limits (BL-011a)
   incrementRateLimit(bucketKey: string, limit: number, windowMs: number): Promise<number>;
+
+  // Replays (BL-008)
+  countUserReplays(userId: string): Promise<number>;
+  initReplay(userId: string, input: ReplayInitInput): Promise<ReplayInitResponse>;
+  completeReplay(
+    userId: string,
+    replayId: string,
+    input: ReplayCompleteInput,
+  ): Promise<ReplayCompleteResponse>;
+  getReplay(userId: string | null, replayId: string): Promise<Replay | null>;
+  getReplayDownload(userId: string | null, replayId: string): Promise<ReplayDownloadResponse | null>;
+  deleteReplay(userId: string, replayId: string): Promise<boolean>;
+
+  // Leaderboard write (BL-009)
+  getScoreValidationRule(mapId: string, mode: string): Promise<ScoreValidationRule | null>;
+  findLeaderboardEntry(
+    userId: string,
+    boardId: string,
+    runId: string,
+  ): Promise<LeaderboardEntry | null>;
+  submitLeaderboardScore(
+    userId: string,
+    boardId: string,
+    replayRequired: boolean,
+    input: ScoreSubmitInput,
+  ): Promise<ScoreSubmitResponse>;
+
+  // Cloud save (BL-010)
+  getPlayerSave(userId: string): Promise<SaveGetResponse>;
+  putPlayerSave(userId: string, expectedRevision: number, input: SavePutInput): Promise<SavePutResponse>;
+
+  // GDPR (BL-005d)
+  exportUserData(userId: string): Promise<GdprExportResponse>;
+  requestAccountDeletion(userId: string, reason?: string): Promise<GdprDeleteRequestResponse>;
+  cancelAccountDeletion(userId: string): Promise<boolean>;
+  getAccountDeletionStatus(userId: string): Promise<GdprDeleteStatusResponse | null>;
+  processDueAccountDeletions(now?: Date): Promise<number>;
+  isAccountPendingDeletion(userId: string): Promise<boolean>;
 }
 
 export interface AppConfig {
   version: string;
   environment: string;
   scoreSubmitRateLimitPerHour: number;
+  replayUploadRateLimitPerHour: number;
+  shareBaseUrl: string;
+  replayBucket: string;
+  presignedUrlTtlSeconds: number;
+  scoreHashPepper: string;
+  saveUploadRateLimitPerHour: number;
+  maxSaveRevisions: number;
+  passwordResetRedirectUrl: string;
+  passwordResetRateLimitPerHour: number;
 }
 
 export const DEFAULT_APP_CONFIG: AppConfig = {
   version: "0.1.0",
   environment: "staging",
   scoreSubmitRateLimitPerHour: 10,
+  replayUploadRateLimitPerHour: 20,
+  shareBaseUrl: "https://pinball.example",
+  replayBucket: "replays",
+  presignedUrlTtlSeconds: 900,
+  scoreHashPepper: "staging-dev-pepper-change-in-prod",
+  saveUploadRateLimitPerHour: 60,
+  maxSaveRevisions: 10,
+  passwordResetRedirectUrl: "https://pinball.example/reset-password",
+  passwordResetRateLimitPerHour: 3,
 };
 
 export interface AppContext {

@@ -61,7 +61,36 @@ paths:
         - bearerAuth: []
       responses:
         "200":
-          description: User and profile
+          description: User and profile including email_verified
+  /v1/auth/resend-verification:
+    post:
+      summary: Resend Supabase signup verification email
+      operationId: resendVerification
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Verification email queued
+        "400":
+          description: Already verified
+  /v1/auth/password-reset:
+    post:
+      summary: Request password reset email
+      operationId: requestPasswordReset
+      responses:
+        "200":
+          description: Generic success (no email enumeration)
+        "403":
+          description: Feature disabled
+  /v1/auth/password-reset/confirm:
+    post:
+      summary: Set new password using recovery session tokens
+      operationId: confirmPasswordReset
+      responses:
+        "200":
+          description: Password updated
+        "401":
+          description: Invalid recovery token
   /v1/leaderboards/boards:
     get:
       summary: List active leaderboard boards
@@ -92,6 +121,208 @@ paths:
       responses:
         "200":
           description: Ranked entries
+  /v1/leaderboards/boards/{boardId}/scores:
+    post:
+      summary: Submit score (replay-backed on public boards)
+      operationId: submitScore
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: boardId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "201":
+          description: Score accepted
+        "400":
+          description: Validation failed
+        "403":
+          description: Feature disabled
+        "409":
+          description: Duplicate run_id
+  /v1/boards/{boardId}/scores:
+    post:
+      summary: Submit score (alias)
+      operationId: submitScoreAlias
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: boardId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "201":
+          description: Score accepted
+  /v1/save:
+    get:
+      summary: Download cloud save
+      operationId: getSave
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Save payload with revision and etag
+    put:
+      summary: Upload cloud save with optimistic concurrency
+      operationId: putSave
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Save updated
+        "409":
+          description: Revision conflict
+  /v1/save/merge-preview:
+    post:
+      summary: Advisory merge of local and remote saves
+      operationId: mergePreviewSave
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Merged preview
+  /v1/replays/init:
+    post:
+      summary: Initialize presigned replay upload
+      operationId: initReplay
+      security:
+        - bearerAuth: []
+      responses:
+        "201":
+          description: Upload URL issued
+        "403":
+          description: Feature disabled
+        "413":
+          description: Replay too large
+        "507":
+          description: Quota exceeded
+  /v1/replays/{replayId}/complete:
+    post:
+      summary: Finalize replay after Storage PUT
+      operationId: completeReplay
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: replayId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Replay accepted
+  /v1/replays/{replayId}:
+    get:
+      summary: Signed replay download URL
+      operationId: getReplayDownload
+      parameters:
+        - name: replayId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Signed download URL
+    delete:
+      summary: Delete owned replay
+      operationId: deleteReplay
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: replayId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Deleted
+  /v1/replays/{replayId}/meta:
+    get:
+      summary: Replay metadata without body
+      operationId: getReplayMeta
+      parameters:
+        - name: replayId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Replay metadata
+  /v1/me/export:
+    post:
+      summary: Export all user-owned data (GDPR)
+      operationId: exportUserData
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: JSON bundle of profile, save, scores, replay metadata
+        "403":
+          description: Feature disabled
+  /v1/me/delete:
+    post:
+      summary: Request account deletion (7-day grace period)
+      operationId: requestAccountDeletion
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm:
+                  type: boolean
+                reason:
+                  type: string
+      responses:
+        "200":
+          description: Deletion scheduled
+        "400":
+          description: Missing confirm:true
+        "403":
+          description: Feature disabled
+  /v1/me/delete/cancel:
+    post:
+      summary: Cancel pending account deletion
+      operationId: cancelAccountDeletion
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Deletion cancelled
+        "404":
+          description: No pending request
+  /v1/me/delete/status:
+    get:
+      summary: Account deletion request status
+      operationId: getAccountDeletionStatus
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Current deletion status
+        "404":
+          description: No request found
 components:
   securitySchemes:
     bearerAuth:

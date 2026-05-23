@@ -65,10 +65,16 @@ docs/BACKLOG.md          Implementation status tracker
 | BL-003 | Done | `GET /v1/health`, OpenAPI skeleton |
 | BL-011a | Done | Feature flags, maintenance gate, rate limit store + RPC |
 | BL-018 | Done | `GET /v1/config/public`, server_config + validation rules tables |
-| BL-005a | Done | Auth register/login/refresh/logout/me (MemoryStore + SupabaseStore) |
+| BL-005a | Done | Auth register/login/refresh/logout/me |
+| BL-005b | Done | Email verification, resend endpoint, save/score gates |
+| BL-005c | Done | Password reset request + confirm wrappers |
 | BL-007 | Done | Read-only boards list + top entries |
+| BL-008 | Done | Presigned replay init/complete/download/meta/delete |
+| BL-009 | Done | Replay-backed score submit with HMAC validation |
+| BL-010 | Done | Revision-based cloud save + merge-preview |
+| BL-005d | Done | GDPR export bundle + 7-day soft delete with cancel |
 
-Next: BL-008 (replay upload), BL-009 (score submit), BL-005b–d, admin (BL-013).
+Next: admin (BL-013), BL-012 weekly boards.
 
 ## CI
 

@@ -32,6 +32,17 @@ export async function assertFeatureEnabled(ctx: AppContext, key: string): Promis
   }
 }
 
+export async function assertEmailVerified(ctx: AppContext, userId: string): Promise<void> {
+  const flag = await ctx.store.getFeatureFlag("email_verification_enforced");
+  if (!flag?.enabled) {
+    return;
+  }
+  const verified = await ctx.store.isEmailVerified(userId);
+  if (!verified) {
+    throw forbidden("email_not_verified", "Email verification required");
+  }
+}
+
 export async function checkRateLimit(
   ctx: AppContext,
   bucketKey: string,

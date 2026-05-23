@@ -14,13 +14,49 @@ import type {
   ScoreValidationRule,
   ServerConfigEntry,
 } from "../lib/types.ts";
-import { serviceUnavailable, unauthorized } from "../lib/errors.ts";
+import type {
+  Replay,
+  ReplayCompleteInput,
+  ReplayCompleteResponse,
+  ReplayDownloadResponse,
+  ReplayInitInput,
+  ReplayInitResponse,
+} from "../lib/replay_types.ts";
+import type { ScoreSubmitInput, ScoreSubmitResponse } from "../lib/score_types.ts";
+import type { SaveGetResponse, SavePutInput, SavePutResponse } from "../lib/save_types.ts";
+import type {
+  GdprDeleteRequestResponse,
+  GdprDeleteStatusResponse,
+  GdprExportResponse,
+} from "../lib/gdpr_types.ts";
+import { GDPR_DELETE_SCHEDULED_MESSAGE, scheduledHardDeleteAt } from "../lib/gdpr_types.ts";
+import { etagForRevision, SaveRevisionConflictError } from "../lib/save_types.ts";
+import { badRequest, conflict, notFound, serviceUnavailable, unauthorized } from "../lib/errors.ts";
+import { sha256Hex } from "../lib/hash.ts";
 import type { AuthCredentials, AuthRegisterInput, Store } from "./store.ts";
+import type { AppConfig } from "./store.ts";
 
 export class SupabaseStore implements Store {
   private client: SupabaseClient | null;
+  private config: Pick<
+    AppConfig,
+    "replayBucket" | "presignedUrlTtlSeconds" | "shareBaseUrl" | "maxSaveRevisions"
+  >;
 
-  constructor(supabaseUrl: string, serviceRoleKey: string) {
+  constructor(
+    supabaseUrl: string,
+    serviceRoleKey: string,
+    config: Pick<
+      AppConfig,
+      "replayBucket" | "presignedUrlTtlSeconds" | "shareBaseUrl" | "maxSaveRevisions"
+    > = {
+      replayBucket: "replays",
+      presignedUrlTtlSeconds: 900,
+      shareBaseUrl: "https://pinball.example",
+      maxSaveRevisions: 10,
+    },
+  ) {
+    this.config = config;
     this.client = supabaseUrl && serviceRoleKey
       ? createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } })
       : null;
@@ -61,7 +97,7 @@ export class SupabaseStore implements Store {
       tos_version: input.tos_version,
       privacy_version: input.privacy_version,
     });
-    return this.toSession(data.session, data.user.email ?? input.email);
+    return this.toSession(data.session, data.user);
   }
 
   async login(input: AuthCredentials): Promise<AuthSession> {
@@ -70,7 +106,7 @@ export class SupabaseStore implements Store {
     if (error || !data.session || !data.user) {
       throw unauthorized("Invalid email or password");
     }
-    return this.toSession(data.session, data.user.email ?? input.email);
+    return this.toSession(data.session, data.user);
   }
 
   async refresh(refreshToken: string): Promise<AuthSession> {
@@ -79,7 +115,7 @@ export class SupabaseStore implements Store {
     if (error || !data.session || !data.user) {
       throw unauthorized("Invalid refresh token");
     }
-    return this.toSession(data.session, data.user.email ?? "");
+    return this.toSession(data.session, data.user);
   }
 
   async logout(accessToken: string): Promise<void> {
@@ -91,13 +127,63 @@ export class SupabaseStore implements Store {
     const client = this.requireClient();
     const { data, error } = await client.auth.getUser(accessToken);
     if (error || !data.user) return null;
-    return { id: data.user.id, email: data.user.email ?? "" };
+    return {
+      id: data.user.id,
+      email: data.user.email ?? "",
+      email_verified: SupabaseStore.isUserEmailVerified(data.user),
+    };
   }
 
   async getProfile(userId: string): Promise<Profile | null> {
     const client = this.requireClient();
     const { data } = await client.from("profiles").select("*").eq("id", userId).maybeSingle();
     return data as Profile | null;
+  }
+
+  async isEmailVerified(userId: string): Promise<boolean> {
+    const client = this.requireClient();
+    const { data, error } = await client.auth.admin.getUserById(userId);
+    if (error || !data.user) {
+      return false;
+    }
+    return SupabaseStore.isUserEmailVerified(data.user);
+  }
+
+  async resendVerificationEmail(_userId: string, email: string): Promise<{ ok: true }> {
+    const client = this.requireClient();
+    const { error } = await client.auth.resend({ type: "signup", email });
+    if (error) {
+      throw badRequest("resend_failed", error.message);
+    }
+    return { ok: true };
+  }
+
+  async requestPasswordReset(email: string, redirectTo: string): Promise<{ ok: true }> {
+    const client = this.requireClient();
+    const { error } = await client.auth.resetPasswordForEmail(email, { redirectTo });
+    if (error) {
+      throw serviceUnavailable(error.message);
+    }
+    return { ok: true };
+  }
+
+  async confirmPasswordReset(
+    accessToken: string,
+    _refreshToken: string,
+    newPassword: string,
+  ): Promise<{ ok: true }> {
+    const client = this.requireClient();
+    const { data, error } = await client.auth.getUser(accessToken);
+    if (error || !data.user) {
+      throw new Error("invalid_recovery_token");
+    }
+    const { error: updateError } = await client.auth.admin.updateUserById(data.user.id, {
+      password: newPassword,
+    });
+    if (updateError) {
+      throw badRequest("password_update_failed", updateError.message);
+    }
+    return { ok: true };
   }
 
   async listFeatureFlags(): Promise<FeatureFlag[]> {
@@ -179,15 +265,437 @@ export class SupabaseStore implements Store {
     return Number(data ?? 1);
   }
 
+  async countUserReplays(userId: string): Promise<number> {
+    const client = this.requireClient();
+    const { count } = await client.from("replays")
+      .select("*", { count: "exact", head: true })
+      .eq("user_id", userId);
+    return count ?? 0;
+  }
+
+  async initReplay(userId: string, input: ReplayInitInput): Promise<ReplayInitResponse> {
+    const client = this.requireClient();
+    const replayId = crypto.randomUUID();
+    const storageKey = `${userId}/${replayId}.json`;
+    const expiresAt = new Date(Date.now() + this.config.presignedUrlTtlSeconds * 1000).toISOString();
+
+    const { error: insertError } = await client.from("replays").insert({
+      id: replayId,
+      user_id: userId,
+      run_id: input.run_id,
+      storage_key: storageKey,
+      size_bytes: input.size_bytes,
+      map_id: input.map_id,
+      engine_version: input.engine_version,
+      content_version: input.content_version,
+      validation_status: "pending",
+      visibility: "private",
+    });
+    if (insertError) {
+      throw serviceUnavailable(insertError.message);
+    }
+
+    const { data, error } = await client.storage.from(this.config.replayBucket)
+      .createSignedUploadUrl(storageKey, { upsert: false });
+    if (error || !data?.signedUrl) {
+      await client.from("replays").delete().eq("id", replayId);
+      throw serviceUnavailable(error?.message ?? "Failed to create upload URL");
+    }
+
+    return {
+      replay_id: replayId,
+      upload_url: data.signedUrl,
+      required_headers: { "Content-Type": "application/json" },
+      expires_at: expiresAt,
+    };
+  }
+
+  async completeReplay(
+    userId: string,
+    replayId: string,
+    input: ReplayCompleteInput,
+  ): Promise<ReplayCompleteResponse> {
+    const client = this.requireClient();
+    const { data: replay, error } = await client.from("replays")
+      .select("*")
+      .eq("id", replayId)
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (error || !replay) {
+      throw notFound(`Replay '${replayId}' not found`);
+    }
+
+    const storageKey = replay.storage_key as string;
+    const { data: blob, error: downloadError } = await client.storage.from(this.config.replayBucket)
+      .download(storageKey);
+    if (downloadError || !blob) {
+      throw badRequest("upload_missing", "Replay body was not uploaded");
+    }
+
+    const body = new Uint8Array(await blob.arrayBuffer());
+    const hash = await sha256Hex(body);
+    if (hash !== input.canonical_hash.toLowerCase()) {
+      throw badRequest("hash_mismatch", "canonical_hash does not match uploaded replay");
+    }
+
+    const shareToken = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+    const { error: updateError } = await client.from("replays").update({
+      duration_ms: input.duration_ms,
+      score_claim: input.score_claim,
+      input_hash: input.input_hash,
+      canonical_hash: input.canonical_hash.toLowerCase(),
+      validation_status: "accepted",
+      share_token: shareToken,
+    }).eq("id", replayId);
+    if (updateError) {
+      throw serviceUnavailable(updateError.message);
+    }
+
+    return {
+      replay_id: replayId,
+      validation_status: "accepted",
+      share_url: `${this.config.shareBaseUrl.replace(/\/$/, "")}/r/${replayId}`,
+    };
+  }
+
+  async getReplay(userId: string | null, replayId: string): Promise<Replay | null> {
+    const client = this.requireClient();
+    const { data } = await client.from("replays").select("*").eq("id", replayId).maybeSingle();
+    if (!data) return null;
+    const replay = data as Replay;
+    if (replay.visibility === "private" && replay.user_id !== userId) {
+      return null;
+    }
+    return replay;
+  }
+
+  async getReplayDownload(
+    userId: string | null,
+    replayId: string,
+  ): Promise<ReplayDownloadResponse | null> {
+    const replay = await this.getReplay(userId, replayId);
+    if (!replay || replay.validation_status !== "accepted") {
+      return null;
+    }
+    const client = this.requireClient();
+    const { data, error } = await client.storage.from(this.config.replayBucket)
+      .createSignedUrl(replay.storage_key, this.config.presignedUrlTtlSeconds);
+    if (error || !data?.signedUrl) {
+      return null;
+    }
+    return {
+      download_url: data.signedUrl,
+      expires_at: new Date(Date.now() + this.config.presignedUrlTtlSeconds * 1000).toISOString(),
+    };
+  }
+
+  async deleteReplay(userId: string, replayId: string): Promise<boolean> {
+    const client = this.requireClient();
+    const { data: replay } = await client.from("replays")
+      .select("storage_key")
+      .eq("id", replayId)
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (!replay) return false;
+
+    await client.storage.from(this.config.replayBucket).remove([replay.storage_key as string]);
+    const { error } = await client.from("replays").delete().eq("id", replayId);
+    return !error;
+  }
+
+  async getScoreValidationRule(mapId: string, mode: string): Promise<ScoreValidationRule | null> {
+    const client = this.requireClient();
+    const { data } = await client.from("score_validation_rules")
+      .select("*")
+      .eq("map_id", mapId)
+      .eq("mode", mode)
+      .maybeSingle();
+    return data as ScoreValidationRule | null;
+  }
+
+  async findLeaderboardEntry(
+    userId: string,
+    boardId: string,
+    runId: string,
+  ): Promise<LeaderboardEntry | null> {
+    const client = this.requireClient();
+    const { data } = await client.from("leaderboard_entries")
+      .select("*")
+      .eq("user_id", userId)
+      .eq("board_id", boardId)
+      .eq("run_id", runId)
+      .maybeSingle();
+    return data as LeaderboardEntry | null;
+  }
+
+  async submitLeaderboardScore(
+    userId: string,
+    boardId: string,
+    replayRequired: boolean,
+    input: ScoreSubmitInput,
+  ): Promise<ScoreSubmitResponse> {
+    const client = this.requireClient();
+    const entryId = crypto.randomUUID();
+    const { error } = await client.from("leaderboard_entries").insert({
+      id: entryId,
+      board_id: boardId,
+      user_id: userId,
+      run_id: input.run_id,
+      initials: input.initials,
+      score: input.score,
+      character_key: input.character_key,
+      map_id: input.map_id,
+      replay_id: input.replay_id,
+      replay_required: replayRequired,
+      score_hash: input.score_hash,
+      client_build: input.client_build ?? null,
+      validation_status: "accepted",
+    });
+    if (error) {
+      if (error.code === "23505") {
+        throw conflict("duplicate_run_id", "A score for this run_id was already submitted");
+      }
+      throw serviceUnavailable(error.message);
+    }
+
+    const { data: accepted } = await client.from("leaderboard_entries")
+      .select("id, score, submitted_at")
+      .eq("board_id", boardId)
+      .eq("validation_status", "accepted")
+      .order("score", { ascending: false })
+      .order("submitted_at", { ascending: true });
+    const rows = accepted ?? [];
+    const rank = rows.findIndex((row) => row.id === entryId) + 1;
+
+    return {
+      entry_id: entryId,
+      rank: rank > 0 ? rank : null,
+      validation_status: "accepted",
+    };
+  }
+
+  async getPlayerSave(userId: string): Promise<SaveGetResponse> {
+    const client = this.requireClient();
+    const { data } = await client.from("player_saves").select("*").eq("user_id", userId).maybeSingle();
+    if (!data) {
+      return { save_data: {}, revision: 0, etag: etagForRevision(0) };
+    }
+    return {
+      save_data: data.save_data as Record<string, unknown>,
+      revision: Number(data.revision),
+      etag: data.etag as string,
+    };
+  }
+
+  async putPlayerSave(
+    userId: string,
+    expectedRevision: number,
+    input: SavePutInput,
+  ): Promise<SavePutResponse> {
+    const current = await this.getPlayerSave(userId);
+    if (expectedRevision !== current.revision) {
+      throw new SaveRevisionConflictError(current);
+    }
+
+    const nextRevision = current.revision + 1;
+    const etag = etagForRevision(nextRevision);
+    const client = this.requireClient();
+
+    const { error } = await client.from("player_saves").upsert({
+      user_id: userId,
+      schema_version: input.schema_version,
+      save_data: input.save_data,
+      revision: nextRevision,
+      etag,
+      device_id: input.device_id ?? null,
+      updated_at: new Date().toISOString(),
+    });
+    if (error) {
+      throw serviceUnavailable(error.message);
+    }
+
+    await client.from("save_revisions").insert({
+      user_id: userId,
+      revision: nextRevision,
+      save_data: input.save_data,
+    });
+
+    const { data: oldRevisions } = await client.from("save_revisions")
+      .select("id")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false })
+      .range(this.config.maxSaveRevisions, 999);
+    if (oldRevisions && oldRevisions.length > 0) {
+      await client.from("save_revisions").delete().in(
+        "id",
+        oldRevisions.map((row) => row.id as string),
+      );
+    }
+
+    return { revision: nextRevision, etag };
+  }
+
+  async exportUserData(userId: string): Promise<GdprExportResponse> {
+    const client = this.requireClient();
+    const { data: authUser, error: authError } = await client.auth.admin.getUserById(userId);
+    if (authError || !authUser.user) {
+      throw notFound("User not found");
+    }
+
+    const profile = await this.getProfile(userId);
+    const save = await this.getPlayerSave(userId);
+
+    const { data: entries } = await client.from("leaderboard_entries")
+      .select("*")
+      .eq("user_id", userId)
+      .order("submitted_at", { ascending: false });
+    const { data: replayRows } = await client.from("replays")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false });
+
+    const replays = (replayRows ?? []).map((row) => {
+      const replay = row as Replay;
+      const { storage_key: _storageKey, ...meta } = replay;
+      return meta;
+    });
+
+    return {
+      exported_at: new Date().toISOString(),
+      user: {
+        id: authUser.user.id,
+        email: authUser.user.email ?? "",
+        email_verified: SupabaseStore.isUserEmailVerified(authUser.user),
+      },
+      profile,
+      save,
+      leaderboard_entries: (entries ?? []) as LeaderboardEntry[],
+      replays,
+    };
+  }
+
+  async requestAccountDeletion(userId: string, reason?: string): Promise<GdprDeleteRequestResponse> {
+    const existing = await this.getAccountDeletionStatus(userId);
+    if (existing?.status === "pending_soft") {
+      return {
+        ok: true,
+        status: "pending_soft",
+        requested_at: existing.requested_at,
+        scheduled_hard_delete_at: existing.scheduled_hard_delete_at!,
+        message: GDPR_DELETE_SCHEDULED_MESSAGE,
+      };
+    }
+
+    const client = this.requireClient();
+    const requested_at = new Date().toISOString();
+    const scheduled_hard_delete_at = scheduledHardDeleteAt();
+    const { error } = await client.from("gdpr_delete_requests").insert({
+      user_id: userId,
+      status: "pending_soft",
+      reason: reason ?? null,
+      requested_at,
+      scheduled_hard_delete_at,
+    });
+    if (error) {
+      throw serviceUnavailable(error.message);
+    }
+
+    return {
+      ok: true,
+      status: "pending_soft",
+      requested_at,
+      scheduled_hard_delete_at,
+      message: GDPR_DELETE_SCHEDULED_MESSAGE,
+    };
+  }
+
+  async cancelAccountDeletion(userId: string): Promise<boolean> {
+    const client = this.requireClient();
+    const { data } = await client.from("gdpr_delete_requests")
+      .update({
+        status: "cancelled",
+        cancelled_at: new Date().toISOString(),
+      })
+      .eq("user_id", userId)
+      .eq("status", "pending_soft")
+      .select("id")
+      .maybeSingle();
+    return Boolean(data);
+  }
+
+  async getAccountDeletionStatus(userId: string): Promise<GdprDeleteStatusResponse | null> {
+    const client = this.requireClient();
+    const { data } = await client.from("gdpr_delete_requests")
+      .select("status, requested_at, scheduled_hard_delete_at, cancelled_at, completed_at")
+      .eq("user_id", userId)
+      .order("requested_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    return data as GdprDeleteStatusResponse | null;
+  }
+
+  async processDueAccountDeletions(now = new Date()): Promise<number> {
+    const client = this.requireClient();
+    const { data: due } = await client.from("gdpr_delete_requests")
+      .select("user_id")
+      .eq("status", "pending_soft")
+      .lte("scheduled_hard_delete_at", now.toISOString());
+    if (!due?.length) {
+      return 0;
+    }
+
+    let processed = 0;
+    for (const row of due) {
+      await this.hardDeleteUser(row.user_id as string);
+      processed++;
+    }
+    return processed;
+  }
+
+  async isAccountPendingDeletion(userId: string): Promise<boolean> {
+    const status = await this.getAccountDeletionStatus(userId);
+    return status?.status === "pending_soft";
+  }
+
+  private async hardDeleteUser(userId: string): Promise<void> {
+    const client = this.requireClient();
+    const { data: replays } = await client.from("replays")
+      .select("storage_key")
+      .eq("user_id", userId);
+    if (replays?.length) {
+      await client.storage.from(this.config.replayBucket).remove(
+        replays.map((replay) => replay.storage_key as string),
+      );
+    }
+
+    const { error } = await client.auth.admin.deleteUser(userId);
+    if (error) {
+      throw serviceUnavailable(error.message);
+    }
+  }
+
   private toSession(
-    session: { access_token: string; refresh_token?: string; expires_in?: number; user: { id: string } },
-    email: string,
+    session: {
+      access_token: string;
+      refresh_token?: string;
+      expires_in?: number;
+      user: { id: string; email?: string | null; email_confirmed_at?: string | null };
+    },
+    user: { id: string; email?: string | null; email_confirmed_at?: string | null },
   ): AuthSession {
     return {
       access_token: session.access_token,
       refresh_token: session.refresh_token ?? "",
       expires_in: session.expires_in ?? 3600,
-      user: { id: session.user.id, email },
+      user: {
+        id: user.id,
+        email: user.email ?? "",
+        email_verified: SupabaseStore.isUserEmailVerified(user),
+      },
     };
+  }
+
+  private static isUserEmailVerified(user: { email_confirmed_at?: string | null }): boolean {
+    return Boolean(user.email_confirmed_at);
   }
 }

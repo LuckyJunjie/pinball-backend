@@ -18,18 +18,18 @@ Legend: **Done** | **Partial** | **Todo**
 | ID | Title | Status | Location |
 | --- | --- | --- | --- |
 | BL-005a | Auth session wrapper | Done | `/v1/auth/*`, `SupabaseStore` + `MemoryStore` |
-| BL-005b | Email verification flow | Todo | — |
-| BL-005c | Password reset | Todo | — |
-| BL-005d | GDPR export/delete hooks | Todo | — |
+| BL-005b | Email verification flow | Done | `email_verified` on auth, resend endpoint, save/score gates |
+| BL-005c | Password reset wrapper | Done | `/v1/auth/password-reset`, `.../confirm` |
+| BL-005d | GDPR export/delete hooks | Done | `/v1/me/export`, `/v1/me/delete`, cancel + status, `004_gdpr_delete_requests.sql` |
 | BL-007 | Leaderboard read API | Done | `/v1/leaderboards/boards`, `.../top` |
 
 ## Wave 2 — Write paths (staging only until BL-009)
 
 | ID | Title | Status | Notes |
 | --- | --- | --- | --- |
-| BL-008 | Replay presigned upload | Todo | Requires Storage bucket + `replay_upload_enabled` |
-| BL-009 | Score submit + validation | Todo | Launch gate with BL-011b, BL-019 |
-| BL-010 | Cloud save revision API | Todo | `player_saves`, etag conflict |
+| BL-008 | Replay presigned upload | Done | `/v1/replays/*`, `003_storage_replays.sql`, quota + hash validation |
+| BL-009 | Score submit + validation | Done | `POST .../scores`, HMAC score_hash, replay linkage |
+| BL-010 | Cloud save revision API | Done | `GET/PUT /v1/save`, merge-preview, revision history |
 
 ## Wave 3 — Admin + ops
 
@@ -53,7 +53,11 @@ Legend: **Done** | **Partial** | **Todo**
 | --- | --- |
 | Health | `tests/unit/v1_api_test.ts` |
 | Config / flags | `tests/unit/v1_api_test.ts` |
-| Auth flow | `tests/unit/v1_api_test.ts` |
+| Auth flow | `tests/unit/v1_api_test.ts`, `tests/unit/email_verification_test.ts`, `tests/unit/password_reset_test.ts` |
+| GDPR (BL-005d) | `tests/unit/gdpr_test.ts` |
 | Leaderboards | `tests/unit/v1_api_test.ts` |
 | Rate limits | `tests/unit/v1_api_test.ts` |
+| Replays (BL-008) | `tests/unit/replays_test.ts` |
+| Scores (BL-009) | `tests/unit/scores_test.ts` |
+| Cloud save (BL-010) | `tests/unit/save_test.ts` |
 | E2E chain | `tests/integration/server_test.ts` |
