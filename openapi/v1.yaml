@@ -1,0 +1,100 @@
+openapi: 3.1.0
+info:
+  title: Pinball Backend API
+  version: 0.1.0
+  description: Stable `/v1/*` surface for Pinball Experience online services.
+servers:
+  - url: https://{project}.supabase.co/functions/v1/v1
+    variables:
+      project:
+        default: your-project-ref
+paths:
+  /v1/health:
+    get:
+      summary: Health check
+      operationId: getHealth
+      responses:
+        "200":
+          description: Service healthy
+  /v1/config/public:
+    get:
+      summary: Public client config (feature flags, version policy)
+      operationId: getPublicConfig
+      responses:
+        "200":
+          description: Public config payload
+  /v1/auth/register:
+    post:
+      summary: Register with email/password
+      operationId: register
+      responses:
+        "201":
+          description: Session created
+  /v1/auth/login:
+    post:
+      summary: Login
+      operationId: login
+      responses:
+        "200":
+          description: Session returned
+  /v1/auth/refresh:
+    post:
+      summary: Refresh session
+      operationId: refreshSession
+      responses:
+        "200":
+          description: New session
+  /v1/auth/logout:
+    post:
+      summary: Logout
+      operationId: logout
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Logged out
+  /v1/auth/me:
+    get:
+      summary: Current user profile
+      operationId: getMe
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: User and profile
+  /v1/leaderboards/boards:
+    get:
+      summary: List active leaderboard boards
+      operationId: listBoards
+      responses:
+        "200":
+          description: Board list
+  /v1/leaderboards/boards/{boardId}/top:
+    get:
+      summary: Top entries for a board
+      operationId: getBoardTop
+      parameters:
+        - name: boardId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 25
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+      responses:
+        "200":
+          description: Ranked entries
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
