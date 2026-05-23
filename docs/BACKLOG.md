@@ -38,8 +38,9 @@ Legend: **Done** | **Partial** | **Todo**
 | BL-013a | Admin RBAC + audit | Done | `/v1/admin/*` read routes, `admin_auth.ts`, viewer RBAC |
 | BL-013b | Admin console API | Done | Moderation mutations, audit log, `005_admin_moderation.sql` |
 | BL-011b | Production ops gate checklist | Done | `docs/OPS_GATE.md`, `/v1/admin/ops/*`, public gate endpoint |
-| BL-019 | Privacy/consent enforcement | Todo |
-| BL-020 | Golden replay CI | Todo |
+| BL-019 | Privacy/consent enforcement | Done | Consent version gate, legal config, GDPR audit events |
+| BL-012 | Weekly board rotation | Done | `weekly_classic` alias, rotate admin route |
+| BL-020 | Golden replay CI | Done | `tests/integration/golden_submit_test.ts` |
 
 ## Client dependency (game repo)
 
@@ -57,6 +58,10 @@ Legend: **Done** | **Partial** | **Todo**
 | GDPR (BL-005d) | `tests/unit/gdpr_test.ts` |
 | Admin read (BL-013a) | `tests/unit/admin_test.ts` |
 | Admin mutations (BL-013b) | `tests/unit/admin_mutations_test.ts` |
+| Ops gate (BL-011b) | `tests/unit/ops_gate_test.ts` |
+| Privacy (BL-019) | `tests/unit/privacy_consent_test.ts` |
+| Weekly boards (BL-012) | `tests/unit/weekly_boards_test.ts` |
+| Golden replay (BL-020) | `tests/integration/golden_submit_test.ts` |
 | Leaderboards | `tests/unit/v1_api_test.ts` |
 | Rate limits | `tests/unit/v1_api_test.ts` |
 | Replays (BL-008) | `tests/unit/replays_test.ts` |

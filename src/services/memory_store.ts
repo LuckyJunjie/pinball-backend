@@ -56,6 +56,13 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+function getIsoWeek(date: Date): number {
+  const utc = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  utc.setUTCDate(utc.getUTCDate() + 4 - (utc.getUTCDay() || 7));
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  return Math.ceil((((utc.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+}
+
 function makeToken(prefix: string, userId: string): string {
   return `${prefix}_${userId}_${crypto.randomUUID()}`;
 }
@@ -121,6 +128,16 @@ export class MemoryStore implements Store {
         opens_at: nowIso(),
         closes_at: null,
       },
+      {
+        id: "weekly_2026_w20",
+        alias: null,
+        name: "Weekly Classic 2026 W20",
+        map_id: "classic_default",
+        mode: "classic",
+        replay_required: true,
+        opens_at: nowIso(),
+        closes_at: null,
+      },
     ];
     for (const board of boards) {
       this.boards.set(board.id, board);
@@ -139,6 +156,7 @@ export class MemoryStore implements Store {
       ["gdpr_delete_enabled", true],
       ["admin_api_enabled", true],
       ["admin_mutations_enabled", true],
+      ["privacy_consent_enforced", true],
     ];
     for (const [key, enabled] of flags) {
       this.featureFlags.set(key, { key, enabled, value: null, updated_at: nowIso() });
@@ -162,6 +180,31 @@ export class MemoryStore implements Store {
     this.serverConfig.set("ops_gate_checklist", {
       key: "ops_gate_checklist",
       value: structuredClone(DEFAULT_OPS_GATE_CHECKLIST),
+      updated_at: nowIso(),
+    });
+    this.serverConfig.set("current_tos_version", {
+      key: "current_tos_version",
+      value: "2026-05-01",
+      updated_at: nowIso(),
+    });
+    this.serverConfig.set("current_privacy_version", {
+      key: "current_privacy_version",
+      value: "2026-05-01",
+      updated_at: nowIso(),
+    });
+    this.serverConfig.set("tos_url", {
+      key: "tos_url",
+      value: "https://pinball.example/tos",
+      updated_at: nowIso(),
+    });
+    this.serverConfig.set("privacy_url", {
+      key: "privacy_url",
+      value: "https://pinball.example/privacy",
+      updated_at: nowIso(),
+    });
+    this.serverConfig.set("current_weekly_board_id", {
+      key: "current_weekly_board_id",
+      value: "weekly_2026_w20",
       updated_at: nowIso(),
     });
     this.serverConfig.set("password_reset_rate_limit_per_hour", {
@@ -394,8 +437,29 @@ export class MemoryStore implements Store {
     });
   }
 
+  async resolveBoardId(boardIdOrAlias: string): Promise<string | null> {
+    if (this.boards.has(boardIdOrAlias)) {
+      return boardIdOrAlias;
+    }
+    for (const board of this.boards.values()) {
+      if (board.alias === boardIdOrAlias) {
+        return board.id;
+      }
+    }
+    if (boardIdOrAlias === "weekly_classic") {
+      const current = this.serverConfig.get("current_weekly_board_id");
+      const id = current ? String(current.value) : null;
+      return id && this.boards.has(id) ? id : null;
+    }
+    return null;
+  }
+
   async getBoard(boardId: string): Promise<LeaderboardBoard | null> {
-    return this.boards.get(boardId) ?? null;
+    const resolved = await this.resolveBoardId(boardId);
+    if (!resolved) {
+      return null;
+    }
+    return this.boards.get(resolved) ?? null;
   }
 
   async listBoardEntries(
@@ -403,8 +467,12 @@ export class MemoryStore implements Store {
     limit: number,
     offset: number,
   ): Promise<{ entries: LeaderboardEntry[]; total: number }> {
+    const resolved = await this.resolveBoardId(boardId);
+    if (!resolved) {
+      return { entries: [], total: 0 };
+    }
     const accepted = [...this.entries.values()]
-      .filter((e) => e.board_id === boardId && e.validation_status === "accepted")
+      .filter((e) => e.board_id === resolved && e.validation_status === "accepted")
       .sort((a, b) => b.score - a.score || a.submitted_at.localeCompare(b.submitted_at));
     const total = accepted.length;
     return { entries: accepted.slice(offset, offset + limit), total };
@@ -779,6 +847,66 @@ export class MemoryStore implements Store {
   async isAccountPendingDeletion(userId: string): Promise<boolean> {
     const record = this.gdprDeleteRequests.get(userId);
     return record?.status === "pending_soft";
+  }
+
+  async logPrivacyEvent(
+    userId: string,
+    action: string,
+    details?: Record<string, unknown>,
+  ): Promise<void> {
+    this.adminAuditLog.unshift({
+      id: crypto.randomUUID(),
+      admin_id: null,
+      action,
+      target_type: "player",
+      target_id: userId,
+      before_value: null,
+      after_value: details ?? null,
+      reason: null,
+      created_at: nowIso(),
+    });
+  }
+
+  async rotateWeeklyBoard(
+    admin: AdminUser,
+    reason: string,
+  ): Promise<{ board_id: string; previous_board_id: string | null }> {
+    const now = new Date();
+    const weekId = `weekly_${now.getUTCFullYear()}_w${String(getIsoWeek(now)).padStart(2, "0")}`;
+    const previousEntry = this.serverConfig.get("current_weekly_board_id");
+    const previousBoardId = previousEntry ? String(previousEntry.value) : null;
+    if (previousBoardId) {
+      const previousBoard = this.boards.get(previousBoardId);
+      if (previousBoard) {
+        previousBoard.closes_at = nowIso();
+      }
+    }
+    const board: LeaderboardBoard = {
+      id: weekId,
+      alias: null,
+      name: `Weekly Classic ${weekId}`,
+      map_id: "classic_default",
+      mode: "classic",
+      replay_required: true,
+      opens_at: nowIso(),
+      closes_at: null,
+    };
+    this.boards.set(weekId, board);
+    this.serverConfig.set("current_weekly_board_id", {
+      key: "current_weekly_board_id",
+      value: weekId,
+      updated_at: nowIso(),
+    });
+    this.appendAdminAuditLog(
+      admin,
+      "weekly_board.created",
+      "board",
+      weekId,
+      { previous_board_id: previousBoardId },
+      { board_id: weekId },
+      reason,
+    );
+    return { board_id: weekId, previous_board_id: previousBoardId };
   }
 
   /** Test helper — grant admin role to an auth user id. */

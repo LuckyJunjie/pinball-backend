@@ -128,6 +128,13 @@ export interface Store {
   processDueAccountDeletions(now?: Date): Promise<number>;
   isAccountPendingDeletion(userId: string): Promise<boolean>;
 
+  // Privacy audit (BL-019)
+  logPrivacyEvent(userId: string, action: string, details?: Record<string, unknown>): Promise<void>;
+
+  // Board alias resolution (BL-012)
+  resolveBoardId(boardIdOrAlias: string): Promise<string | null>;
+  rotateWeeklyBoard(admin: AdminUser, reason: string): Promise<{ board_id: string; previous_board_id: string | null }>;
+
   // Admin read-only (BL-013a)
   getAdminUser(authUserId: string): Promise<AdminUser | null>;
   getAdminDashboardMetrics(): Promise<AdminDashboardMetrics>;

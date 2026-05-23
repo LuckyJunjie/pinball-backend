@@ -17,7 +17,9 @@ export async function handleGdprExport(
   await assertFeatureEnabled(ctx, "gdpr_export_enabled");
   await checkRateLimit(ctx, `gdpr_export:${user.id}`, 3);
 
-  return ctx.store.exportUserData(user.id);
+  const data = await ctx.store.exportUserData(user.id);
+  await ctx.store.logPrivacyEvent(user.id, "gdpr.export", { exported_at: data.exported_at });
+  return data;
 }
 
 export async function handleGdprDeleteRequest(
@@ -33,7 +35,11 @@ export async function handleGdprDeleteRequest(
   }
 
   await checkRateLimit(ctx, `gdpr_delete:${user.id}`, 1, 86_400_000);
-  return ctx.store.requestAccountDeletion(user.id, body.reason);
+  const result = await ctx.store.requestAccountDeletion(user.id, body.reason);
+  await ctx.store.logPrivacyEvent(user.id, "gdpr.delete_requested", {
+    scheduled_hard_delete_at: result.scheduled_hard_delete_at,
+  });
+  return result;
 }
 
 export async function handleGdprDeleteCancel(

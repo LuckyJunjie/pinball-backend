@@ -3,7 +3,8 @@
 INSERT INTO leaderboard_boards (id, alias, name, map_id, mode, replay_required, opens_at)
 VALUES
   ('global_classic', NULL, 'Global Classic', 'classic_default', 'classic', true, now()),
-  ('global_level', NULL, 'Global Level Mode', NULL, 'level', true, now())
+  ('global_level', NULL, 'Global Level Mode', NULL, 'level', true, now()),
+  ('weekly_2026_w20', NULL, 'Weekly Classic 2026 W20', 'classic_default', 'classic', true, now())
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO feature_flags (key, enabled, value) VALUES
@@ -18,7 +19,8 @@ INSERT INTO feature_flags (key, enabled, value) VALUES
   ('gdpr_export_enabled', true, 'null'::jsonb),
   ('gdpr_delete_enabled', true, 'null'::jsonb),
   ('admin_api_enabled', true, 'null'::jsonb),
-  ('admin_mutations_enabled', false, 'null'::jsonb)
+  ('admin_mutations_enabled', false, 'null'::jsonb),
+  ('privacy_consent_enforced', true, 'null'::jsonb)
 ON CONFLICT (key) DO NOTHING;
 
 INSERT INTO server_config (key, value) VALUES
@@ -40,7 +42,12 @@ INSERT INTO server_config (key, value) VALUES
       'completed_by', null,
       'notes', 'Shipped with BL-013b'
     ) AS x
-  ) t))
+  ) t)),
+  ('current_tos_version', '"2026-05-01"'::jsonb),
+  ('current_privacy_version', '"2026-05-01"'::jsonb),
+  ('tos_url', '"https://pinball.example/tos"'::jsonb),
+  ('privacy_url', '"https://pinball.example/privacy"'::jsonb),
+  ('current_weekly_board_id', '"weekly_2026_w20"'::jsonb)
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 
 INSERT INTO score_validation_rules (map_id, mode, max_score, replay_required) VALUES

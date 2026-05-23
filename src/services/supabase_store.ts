@@ -46,6 +46,13 @@ import { sha256Hex } from "../lib/hash.ts";
 import type { AuthCredentials, AuthRegisterInput, Store } from "./store.ts";
 import type { AppConfig } from "./store.ts";
 
+function getIsoWeek(date: Date): number {
+  const utc = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  utc.setUTCDate(utc.getUTCDate() + 4 - (utc.getUTCDay() || 7));
+  const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+  return Math.ceil((((utc.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+}
+
 export class SupabaseStore implements Store {
   private client: SupabaseClient | null;
   private config: Pick<
@@ -238,9 +245,29 @@ export class SupabaseStore implements Store {
     return (data ?? []) as LeaderboardBoard[];
   }
 
-  async getBoard(boardId: string): Promise<LeaderboardBoard | null> {
+  async resolveBoardId(boardIdOrAlias: string): Promise<string | null> {
     const client = this.requireClient();
-    const { data } = await client.from("leaderboard_boards").select("*").eq("id", boardId)
+    const { data: direct } = await client.from("leaderboard_boards").select("id").eq("id", boardIdOrAlias)
+      .maybeSingle();
+    if (direct) return direct.id as string;
+    const { data: byAlias } = await client.from("leaderboard_boards").select("id").eq("alias", boardIdOrAlias)
+      .maybeSingle();
+    if (byAlias) return byAlias.id as string;
+    if (boardIdOrAlias === "weekly_classic") {
+      const current = await this.getServerConfig("current_weekly_board_id");
+      const id = current ? String(current.value) : null;
+      if (!id) return null;
+      const { data } = await client.from("leaderboard_boards").select("id").eq("id", id).maybeSingle();
+      return data ? id : null;
+    }
+    return null;
+  }
+
+  async getBoard(boardId: string): Promise<LeaderboardBoard | null> {
+    const resolved = await this.resolveBoardId(boardId);
+    if (!resolved) return null;
+    const client = this.requireClient();
+    const { data } = await client.from("leaderboard_boards").select("*").eq("id", resolved)
       .maybeSingle();
     return data as LeaderboardBoard | null;
   }
@@ -250,14 +277,16 @@ export class SupabaseStore implements Store {
     limit: number,
     offset: number,
   ): Promise<{ entries: LeaderboardEntry[]; total: number }> {
+    const resolved = await this.resolveBoardId(boardId);
+    if (!resolved) return { entries: [], total: 0 };
     const client = this.requireClient();
     const { count } = await client.from("leaderboard_entries")
       .select("*", { count: "exact", head: true })
-      .eq("board_id", boardId)
+      .eq("board_id", resolved)
       .eq("validation_status", "accepted");
     const { data } = await client.from("leaderboard_entries")
       .select("*")
-      .eq("board_id", boardId)
+      .eq("board_id", resolved)
       .eq("validation_status", "accepted")
       .order("score", { ascending: false })
       .order("submitted_at", { ascending: true })
@@ -665,6 +694,65 @@ export class SupabaseStore implements Store {
   async isAccountPendingDeletion(userId: string): Promise<boolean> {
     const status = await this.getAccountDeletionStatus(userId);
     return status?.status === "pending_soft";
+  }
+
+  async logPrivacyEvent(
+    userId: string,
+    action: string,
+    details?: Record<string, unknown>,
+  ): Promise<void> {
+    const client = this.requireClient();
+    await client.from("admin_audit_log").insert({
+      admin_id: null,
+      action,
+      target_type: "player",
+      target_id: userId,
+      before_value: null,
+      after_value: details ?? null,
+      reason: null,
+    });
+  }
+
+  async rotateWeeklyBoard(
+    admin: AdminUser,
+    reason: string,
+  ): Promise<{ board_id: string; previous_board_id: string | null }> {
+    const client = this.requireClient();
+    const now = new Date();
+    const weekId = `weekly_${now.getUTCFullYear()}_w${String(getIsoWeek(now)).padStart(2, "0")}`;
+    const previousEntry = await this.getServerConfig("current_weekly_board_id");
+    const previousBoardId = previousEntry ? String(previousEntry.value) : null;
+    if (previousBoardId) {
+      await client.from("leaderboard_boards").update({ closes_at: now.toISOString() }).eq(
+        "id",
+        previousBoardId,
+      );
+    }
+    await client.from("leaderboard_boards").upsert({
+      id: weekId,
+      alias: null,
+      name: `Weekly Classic ${weekId}`,
+      map_id: "classic_default",
+      mode: "classic",
+      replay_required: true,
+      opens_at: now.toISOString(),
+      closes_at: null,
+    });
+    await client.from("server_config").upsert({
+      key: "current_weekly_board_id",
+      value: weekId,
+      updated_at: now.toISOString(),
+    });
+    await this.appendAdminAuditLog(
+      admin,
+      "weekly_board.created",
+      "board",
+      weekId,
+      { previous_board_id: previousBoardId },
+      { board_id: weekId },
+      reason,
+    );
+    return { board_id: weekId, previous_board_id: previousBoardId };
   }
 
   private async hardDeleteUser(userId: string): Promise<void> {

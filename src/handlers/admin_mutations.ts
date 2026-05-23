@@ -116,3 +116,14 @@ export async function handleAdminUpdateServerConfig(
   if (!result) throw notFound("Config key not found");
   return result;
 }
+
+export async function handleAdminRotateWeeklyBoard(
+  ctx: AppContext,
+  request: Request,
+): Promise<{ board_id: string; previous_board_id: string | null }> {
+  await assertAdminMutationsEnabled(ctx);
+  const admin = await requireAdminUser(ctx, request, "liveops");
+  const body = await parseJsonBody<{ reason?: string }>(request);
+  const reason = requireAdminReason(body);
+  return ctx.store.rotateWeeklyBoard(admin, reason);
+}

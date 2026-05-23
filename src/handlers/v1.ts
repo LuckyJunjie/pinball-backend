@@ -10,6 +10,7 @@ import type {
 import { badRequest, notFound, unauthorized } from "../lib/errors.ts";
 import { getBearerToken, parseJsonBody } from "../lib/http.ts";
 import type { AuthCredentials, AuthRegisterInput } from "../services/store.ts";
+import { assertConsentVersionsCurrent, loadLegalConfig } from "../services/privacy_consent.ts";
 
 export async function handleHealth(ctx: AppContext): Promise<HealthResponse> {
   const dbOk = await ctx.store.ping();
@@ -39,6 +40,7 @@ export async function handlePublicConfig(ctx: AppContext): Promise<PublicConfigR
     feature_flags,
     client_version_policy: policy,
     maintenance_mode: maintenance?.enabled ?? false,
+    legal: await loadLegalConfig(ctx),
   };
 }
 
@@ -50,6 +52,7 @@ export async function handleAuthRegister(
   if (!body.email || !body.password || !body.display_name || !body.tos_version || !body.privacy_version) {
     throw badRequest("invalid_body", "email, password, display_name, tos_version, privacy_version required");
   }
+  await assertConsentVersionsCurrent(ctx, body.tos_version, body.privacy_version);
   const session = await ctx.store.register(body as AuthRegisterInput);
   return { session };
 }
@@ -117,7 +120,7 @@ export async function handleBoardTop(
   const offset = Math.max(Number.parseInt(url.searchParams.get("offset") ?? "0", 10), 0);
   const { entries, total } = await ctx.store.listBoardEntries(boardId, limit, offset);
   return {
-    board_id: boardId,
+    board_id: board.id,
     entries: entries.map((entry, index) => ({
       rank: offset + index + 1,
       initials: entry.initials,

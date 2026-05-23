@@ -45,6 +45,7 @@ import {
   handleAdminInvalidateReplay,
   handleAdminRemoveEntry,
   handleAdminRestoreSave,
+  handleAdminRotateWeeklyBoard,
   handleAdminUpdateFeatureFlag,
   handleAdminUpdateServerConfig,
 } from "./handlers/admin_mutations.ts";
@@ -187,6 +188,10 @@ export async function handleRequest(ctx: AppContext, request: Request): Promise<
       return jsonResponse(
         await handleAdminUpdateServerConfig(ctx, request, decodeURIComponent(adminConfigMatch[1])),
       );
+    }
+
+    if (request.method === "POST" && path === "/v1/admin/boards/weekly/rotate") {
+      return jsonResponse(await handleAdminRotateWeeklyBoard(ctx, request));
     }
 
     if (request.method === "GET" && path === "/v1/admin/ops/readiness") {

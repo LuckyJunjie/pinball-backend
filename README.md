@@ -57,24 +57,19 @@ tests/integration/       End-to-end request chain tests
 docs/BACKLOG.md          Implementation status tracker
 ```
 
-## Implemented backlog (Wave 0–1)
+## Implemented backlog
 
-| ID | Status | Notes |
+All backend backlog items through **BL-020** are implemented. See `docs/BACKLOG.md` for the full map.
+
+| Wave | IDs | Highlights |
 | --- | --- | --- |
-| BL-002 | Done | `001_initial.sql`, `002_rate_limit_rpc.sql`, seed |
-| BL-003 | Done | `GET /v1/health`, OpenAPI skeleton |
-| BL-011a | Done | Feature flags, maintenance gate, rate limit store + RPC |
-| BL-018 | Done | `GET /v1/config/public`, server_config + validation rules tables |
-| BL-005a | Done | Auth register/login/refresh/logout/me |
-| BL-005b | Done | Email verification, resend endpoint, save/score gates |
-| BL-005c | Done | Password reset request + confirm wrappers |
-| BL-007 | Done | Read-only boards list + top entries |
-| BL-008 | Done | Presigned replay init/complete/download/meta/delete |
-| BL-009 | Done | Replay-backed score submit with HMAC validation |
-| BL-010 | Done | Revision-based cloud save + merge-preview |
-| BL-005d | Done | GDPR export bundle + 7-day soft delete with cancel |
+| 0–1 | BL-002–BL-007, BL-005a–d | Schema, auth, GDPR, leaderboards |
+| 2 | BL-008–BL-010 | Replays, score submit, cloud save |
+| 3 | BL-013a/b, BL-011b, BL-019, BL-012, BL-020 | Admin API, ops gate, privacy, weekly boards, golden E2E |
 
-Next: admin (BL-013), BL-012 weekly boards.
+**72 tests** — `deno task test`
+
+Public launch still requires ops checklist green (`docs/OPS_GATE.md`) before enabling `leaderboard_submit_enabled` / `replay_upload_enabled` in production.
 
 ## CI
 

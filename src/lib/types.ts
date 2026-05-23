@@ -101,6 +101,12 @@ export interface PublicConfigResponse {
   feature_flags: Record<string, boolean>;
   client_version_policy: ClientVersionPolicy;
   maintenance_mode: boolean;
+  legal: {
+    tos_url: string;
+    privacy_url: string;
+    current_tos_version: string;
+    current_privacy_version: string;
+  };
 }
 
 export interface BoardListResponse {
