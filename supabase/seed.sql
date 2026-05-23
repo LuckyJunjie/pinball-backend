@@ -17,7 +17,8 @@ INSERT INTO feature_flags (key, enabled, value) VALUES
   ('password_reset_enabled', true, 'null'::jsonb),
   ('gdpr_export_enabled', true, 'null'::jsonb),
   ('gdpr_delete_enabled', true, 'null'::jsonb),
-  ('admin_api_enabled', true, 'null'::jsonb)
+  ('admin_api_enabled', true, 'null'::jsonb),
+  ('admin_mutations_enabled', false, 'null'::jsonb)
 ON CONFLICT (key) DO NOTHING;
 
 INSERT INTO server_config (key, value) VALUES

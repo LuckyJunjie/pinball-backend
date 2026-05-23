@@ -818,6 +818,206 @@ export class SupabaseStore implements Store {
     };
   }
 
+  private async appendAdminAuditLog(
+    admin: AdminUser,
+    action: string,
+    targetType: string,
+    targetId: string,
+    beforeValue: Record<string, unknown> | null,
+    afterValue: Record<string, unknown> | null,
+    reason: string,
+  ): Promise<void> {
+    const client = this.requireClient();
+    await client.from("admin_audit_log").insert({
+      admin_id: admin.id,
+      action,
+      target_type: targetType,
+      target_id: targetId,
+      before_value: beforeValue,
+      after_value: afterValue,
+      reason,
+    });
+  }
+
+  async isPlayerBanned(userId: string): Promise<boolean> {
+    const profile = await this.getProfile(userId);
+    return profile?.is_banned ?? false;
+  }
+
+  async adminBanPlayer(
+    admin: AdminUser,
+    userId: string,
+    banned: boolean,
+    reason: string,
+  ): Promise<{ ok: true; banned: boolean }> {
+    const profile = await this.getProfile(userId);
+    if (!profile) throw notFound("Player not found");
+    const client = this.requireClient();
+    const before = {
+      is_banned: profile.is_banned ?? false,
+      ban_reason: profile.ban_reason ?? null,
+    };
+    const { error } = await client.from("profiles").update({
+      is_banned: banned,
+      ban_reason: banned ? reason : null,
+      banned_at: banned ? new Date().toISOString() : null,
+      updated_at: new Date().toISOString(),
+    }).eq("id", userId);
+    if (error) throw serviceUnavailable(error.message);
+    await this.appendAdminAuditLog(
+      admin,
+      banned ? "player.banned" : "player.unbanned",
+      "player",
+      userId,
+      before,
+      { is_banned: banned, ban_reason: banned ? reason : null },
+      reason,
+    );
+    return { ok: true, banned };
+  }
+
+  async adminApproveEntry(admin: AdminUser, entryId: string, reason: string): Promise<boolean> {
+    const client = this.requireClient();
+    const { data: entry } = await client.from("leaderboard_entries")
+      .select("validation_status")
+      .eq("id", entryId)
+      .maybeSingle();
+    if (!entry) return false;
+    await client.from("leaderboard_entries").update({ validation_status: "accepted" }).eq("id", entryId);
+    await this.appendAdminAuditLog(
+      admin,
+      "score.approved",
+      "leaderboard_entry",
+      entryId,
+      { validation_status: entry.validation_status },
+      { validation_status: "accepted" },
+      reason,
+    );
+    return true;
+  }
+
+  async adminRemoveEntry(admin: AdminUser, entryId: string, reason: string): Promise<boolean> {
+    const client = this.requireClient();
+    const { data: entry } = await client.from("leaderboard_entries")
+      .select("validation_status")
+      .eq("id", entryId)
+      .maybeSingle();
+    if (!entry) return false;
+    await client.from("leaderboard_entries").update({ validation_status: "rejected" }).eq("id", entryId);
+    await this.appendAdminAuditLog(
+      admin,
+      "score.removed",
+      "leaderboard_entry",
+      entryId,
+      { validation_status: entry.validation_status },
+      { validation_status: "rejected" },
+      reason,
+    );
+    return true;
+  }
+
+  async adminInvalidateReplay(admin: AdminUser, replayId: string, reason: string): Promise<boolean> {
+    const client = this.requireClient();
+    const { data: replay } = await client.from("replays")
+      .select("validation_status")
+      .eq("id", replayId)
+      .maybeSingle();
+    if (!replay) return false;
+    await client.from("replays").update({ validation_status: "rejected" }).eq("id", replayId);
+    await this.appendAdminAuditLog(
+      admin,
+      "replay.invalidated",
+      "replay",
+      replayId,
+      { validation_status: replay.validation_status },
+      { validation_status: "rejected" },
+      reason,
+    );
+    return true;
+  }
+
+  async adminRestoreSave(
+    admin: AdminUser,
+    userId: string,
+    revisionId: string,
+    reason: string,
+  ): Promise<SavePutResponse | null> {
+    const client = this.requireClient();
+    const { data: revision } = await client.from("save_revisions")
+      .select("*")
+      .eq("id", revisionId)
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (!revision) return null;
+    const current = await this.getPlayerSave(userId);
+    const result = await this.putPlayerSave(userId, current.revision, {
+      schema_version: 1,
+      save_data: revision.save_data as Record<string, unknown>,
+    });
+    await this.appendAdminAuditLog(
+      admin,
+      "save.restored",
+      "save",
+      userId,
+      { revision: current.revision },
+      { revision: result.revision, restored_from: revisionId },
+      reason,
+    );
+    return result;
+  }
+
+  async adminUpdateFeatureFlag(
+    admin: AdminUser,
+    key: string,
+    enabled: boolean,
+    reason: string,
+  ): Promise<FeatureFlag> {
+    const existing = await this.getFeatureFlag(key);
+    if (!existing) throw notFound("Feature flag not found");
+    const client = this.requireClient();
+    const { error } = await client.from("feature_flags").update({
+      enabled,
+      updated_at: new Date().toISOString(),
+    }).eq("key", key);
+    if (error) throw serviceUnavailable(error.message);
+    await this.appendAdminAuditLog(
+      admin,
+      "feature_flag.changed",
+      "config",
+      key,
+      { enabled: existing.enabled },
+      { enabled },
+      reason,
+    );
+    return { ...existing, enabled, updated_at: new Date().toISOString() };
+  }
+
+  async adminUpdateServerConfig(
+    admin: AdminUser,
+    key: string,
+    value: unknown,
+    reason: string,
+  ): Promise<ServerConfigEntry | null> {
+    const existing = await this.getServerConfig(key);
+    if (!existing) return null;
+    const client = this.requireClient();
+    const { error } = await client.from("server_config").update({
+      value,
+      updated_at: new Date().toISOString(),
+    }).eq("key", key);
+    if (error) throw serviceUnavailable(error.message);
+    await this.appendAdminAuditLog(
+      admin,
+      "config.changed",
+      "config",
+      key,
+      { value: existing.value },
+      { value },
+      reason,
+    );
+    return { ...existing, value, updated_at: new Date().toISOString() };
+  }
+
   private toSession(
     session: {
       access_token: string;

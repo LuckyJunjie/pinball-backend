@@ -147,6 +147,36 @@ export interface Store {
     limit: number,
     offset: number,
   ): Promise<{ entries: AdminAuditLogEntry[]; total: number }>;
+
+  // Admin mutations (BL-013b)
+  isPlayerBanned(userId: string): Promise<boolean>;
+  adminBanPlayer(
+    admin: AdminUser,
+    userId: string,
+    banned: boolean,
+    reason: string,
+  ): Promise<{ ok: true; banned: boolean }>;
+  adminApproveEntry(admin: AdminUser, entryId: string, reason: string): Promise<boolean>;
+  adminRemoveEntry(admin: AdminUser, entryId: string, reason: string): Promise<boolean>;
+  adminInvalidateReplay(admin: AdminUser, replayId: string, reason: string): Promise<boolean>;
+  adminRestoreSave(
+    admin: AdminUser,
+    userId: string,
+    revisionId: string,
+    reason: string,
+  ): Promise<SavePutResponse | null>;
+  adminUpdateFeatureFlag(
+    admin: AdminUser,
+    key: string,
+    enabled: boolean,
+    reason: string,
+  ): Promise<FeatureFlag>;
+  adminUpdateServerConfig(
+    admin: AdminUser,
+    key: string,
+    value: unknown,
+    reason: string,
+  ): Promise<ServerConfigEntry | null>;
 }
 
 export interface AppConfig {

@@ -39,6 +39,15 @@ import {
   handleAdminReplayDetail,
   handleAdminSearchPlayers,
 } from "./handlers/admin.ts";
+import {
+  handleAdminApproveEntry,
+  handleAdminBanPlayer,
+  handleAdminInvalidateReplay,
+  handleAdminRemoveEntry,
+  handleAdminRestoreSave,
+  handleAdminUpdateFeatureFlag,
+  handleAdminUpdateServerConfig,
+} from "./handlers/admin_mutations.ts";
 import { assertClientVersionAllowed, assertNotInMaintenance } from "./middleware/guards.ts";
 
 export async function handleRequest(ctx: AppContext, request: Request): Promise<Response> {
@@ -121,6 +130,53 @@ export async function handleRequest(ctx: AppContext, request: Request): Promise<
     }
     if (request.method === "GET" && path === "/v1/admin/audit-log") {
       return jsonResponse(await handleAdminAuditLog(ctx, request, url));
+    }
+
+    const adminBanMatch = path.match(/^\/v1\/admin\/players\/([^/]+)\/ban$/);
+    if (request.method === "POST" && adminBanMatch) {
+      return jsonResponse(
+        await handleAdminBanPlayer(ctx, request, decodeURIComponent(adminBanMatch[1])),
+      );
+    }
+    const adminApproveEntryMatch = path.match(/^\/v1\/admin\/entries\/([^/]+)\/approve$/);
+    if (request.method === "POST" && adminApproveEntryMatch) {
+      return jsonResponse(
+        await handleAdminApproveEntry(ctx, request, decodeURIComponent(adminApproveEntryMatch[1])),
+      );
+    }
+    const adminRemoveEntryMatch = path.match(/^\/v1\/admin\/entries\/([^/]+)\/remove$/);
+    if (request.method === "POST" && adminRemoveEntryMatch) {
+      return jsonResponse(
+        await handleAdminRemoveEntry(ctx, request, decodeURIComponent(adminRemoveEntryMatch[1])),
+      );
+    }
+    const adminInvalidateReplayMatch = path.match(/^\/v1\/admin\/replays\/([^/]+)\/invalidate$/);
+    if (request.method === "POST" && adminInvalidateReplayMatch) {
+      return jsonResponse(
+        await handleAdminInvalidateReplay(
+          ctx,
+          request,
+          decodeURIComponent(adminInvalidateReplayMatch[1]),
+        ),
+      );
+    }
+    const adminRestoreSaveMatch = path.match(/^\/v1\/admin\/saves\/([^/]+)\/restore$/);
+    if (request.method === "POST" && adminRestoreSaveMatch) {
+      return jsonResponse(
+        await handleAdminRestoreSave(ctx, request, decodeURIComponent(adminRestoreSaveMatch[1])),
+      );
+    }
+    const adminFlagMatch = path.match(/^\/v1\/admin\/config\/flags\/([^/]+)$/);
+    if (request.method === "PUT" && adminFlagMatch) {
+      return jsonResponse(
+        await handleAdminUpdateFeatureFlag(ctx, request, decodeURIComponent(adminFlagMatch[1])),
+      );
+    }
+    const adminConfigMatch = path.match(/^\/v1\/admin\/config\/server\/([^/]+)$/);
+    if (request.method === "PUT" && adminConfigMatch) {
+      return jsonResponse(
+        await handleAdminUpdateServerConfig(ctx, request, decodeURIComponent(adminConfigMatch[1])),
+      );
     }
 
     if (request.method === "GET" && path === "/v1/leaderboards/boards") {

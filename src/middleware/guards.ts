@@ -43,6 +43,12 @@ export async function assertEmailVerified(ctx: AppContext, userId: string): Prom
   }
 }
 
+export async function assertNotBanned(ctx: AppContext, userId: string): Promise<void> {
+  if (await ctx.store.isPlayerBanned(userId)) {
+    throw forbidden("player_banned", "Account is banned");
+  }
+}
+
 export async function checkRateLimit(
   ctx: AppContext,
   bucketKey: string,

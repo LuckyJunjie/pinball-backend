@@ -2,7 +2,7 @@ import type { AppContext } from "../services/store.ts";
 import type { ScoreSubmitResponse } from "../lib/score_types.ts";
 import { parseJsonBody } from "../lib/http.ts";
 import { requireAuthUser } from "../lib/auth.ts";
-import { assertFeatureEnabled, assertEmailVerified, checkRateLimit } from "../middleware/guards.ts";
+import { assertFeatureEnabled, assertEmailVerified, assertNotBanned, checkRateLimit } from "../middleware/guards.ts";
 import {
   assertBoardMapMode,
   assertBoardOpen,
@@ -23,6 +23,7 @@ export async function handleScoreSubmit(
   const user = await requireAuthUser(ctx, request);
   await assertFeatureEnabled(ctx, "leaderboard_submit_enabled");
   await assertEmailVerified(ctx, user.id);
+  await assertNotBanned(ctx, user.id);
 
   const rateLimit = await getScoreSubmitRateLimit(ctx);
   await checkRateLimit(ctx, `score_submit:${user.id}`, rateLimit);

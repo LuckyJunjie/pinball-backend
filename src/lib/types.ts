@@ -5,6 +5,9 @@ export interface Profile {
   display_name: string;
   tos_version: string | null;
   privacy_version: string | null;
+  is_banned?: boolean;
+  ban_reason?: string | null;
+  banned_at?: string | null;
   created_at: string;
   updated_at: string;
 }

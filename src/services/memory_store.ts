@@ -37,7 +37,7 @@ import type {
   AdminRole,
   AdminUser,
 } from "../lib/admin_types.ts";
-import { badRequest, conflict, notFound, tooManyRequests, unauthorized } from "../lib/errors.ts";
+import { badRequest, conflict, forbidden, notFound, tooManyRequests, unauthorized } from "../lib/errors.ts";
 import { sha256Hex } from "../lib/hash.ts";
 import type {
   AuthCredentials,
@@ -132,6 +132,7 @@ export class MemoryStore implements Store {
       ["gdpr_export_enabled", true],
       ["gdpr_delete_enabled", true],
       ["admin_api_enabled", true],
+      ["admin_mutations_enabled", true],
     ];
     for (const [key, enabled] of flags) {
       this.featureFlags.set(key, { key, enabled, value: null, updated_at: nowIso() });
@@ -251,6 +252,10 @@ export class MemoryStore implements Store {
     const user = this.users.get(input.email);
     if (!user || user.password !== input.password) {
       throw unauthorized("Invalid email or password");
+    }
+    const profile = this.profiles.get(user.id);
+    if (profile?.is_banned) {
+      throw forbidden("player_banned", "Account is banned");
     }
     return this.issueSession(user.id, user.email);
   }
@@ -889,6 +894,189 @@ export class MemoryStore implements Store {
       entries: sorted.slice(offset, offset + limit),
       total: sorted.length,
     };
+  }
+
+  private appendAdminAuditLog(
+    admin: AdminUser,
+    action: string,
+    targetType: string,
+    targetId: string,
+    beforeValue: Record<string, unknown> | null,
+    afterValue: Record<string, unknown> | null,
+    reason: string,
+  ): AdminAuditLogEntry {
+    const entry: AdminAuditLogEntry = {
+      id: crypto.randomUUID(),
+      admin_id: admin.id,
+      action,
+      target_type: targetType,
+      target_id: targetId,
+      before_value: beforeValue,
+      after_value: afterValue,
+      reason,
+      created_at: nowIso(),
+    };
+    this.adminAuditLog.unshift(entry);
+    return entry;
+  }
+
+  async isPlayerBanned(userId: string): Promise<boolean> {
+    return this.profiles.get(userId)?.is_banned ?? false;
+  }
+
+  async adminBanPlayer(
+    admin: AdminUser,
+    userId: string,
+    banned: boolean,
+    reason: string,
+  ): Promise<{ ok: true; banned: boolean }> {
+    const profile = this.profiles.get(userId);
+    if (!profile || !this.findUserRecord(userId)) {
+      throw notFound("Player not found");
+    }
+    const before = {
+      is_banned: profile.is_banned ?? false,
+      ban_reason: profile.ban_reason ?? null,
+    };
+    profile.is_banned = banned;
+    profile.ban_reason = banned ? reason : null;
+    profile.banned_at = banned ? nowIso() : null;
+    profile.updated_at = nowIso();
+    this.appendAdminAuditLog(
+      admin,
+      banned ? "player.banned" : "player.unbanned",
+      "player",
+      userId,
+      before,
+      { is_banned: banned, ban_reason: profile.ban_reason },
+      reason,
+    );
+    return { ok: true, banned };
+  }
+
+  async adminApproveEntry(admin: AdminUser, entryId: string, reason: string): Promise<boolean> {
+    const entry = this.entries.get(entryId);
+    if (!entry) return false;
+    const before = { validation_status: entry.validation_status };
+    entry.validation_status = "accepted";
+    this.appendAdminAuditLog(
+      admin,
+      "score.approved",
+      "leaderboard_entry",
+      entryId,
+      before,
+      { validation_status: "accepted" },
+      reason,
+    );
+    return true;
+  }
+
+  async adminRemoveEntry(admin: AdminUser, entryId: string, reason: string): Promise<boolean> {
+    const entry = this.entries.get(entryId);
+    if (!entry) return false;
+    const before = { validation_status: entry.validation_status };
+    entry.validation_status = "rejected";
+    this.appendAdminAuditLog(
+      admin,
+      "score.removed",
+      "leaderboard_entry",
+      entryId,
+      before,
+      { validation_status: "rejected" },
+      reason,
+    );
+    return true;
+  }
+
+  async adminInvalidateReplay(admin: AdminUser, replayId: string, reason: string): Promise<boolean> {
+    const replay = this.replays.get(replayId);
+    if (!replay) return false;
+    const before = { validation_status: replay.validation_status };
+    replay.validation_status = "rejected";
+    this.appendAdminAuditLog(
+      admin,
+      "replay.invalidated",
+      "replay",
+      replayId,
+      before,
+      { validation_status: "rejected" },
+      reason,
+    );
+    return true;
+  }
+
+  async adminRestoreSave(
+    admin: AdminUser,
+    userId: string,
+    revisionId: string,
+    reason: string,
+  ): Promise<SavePutResponse | null> {
+    const history = this.saveRevisions.get(userId) ?? [];
+    const revision = history.find((row) => row.id === revisionId);
+    if (!revision) return null;
+    const current = await this.getPlayerSave(userId);
+    const result = await this.putPlayerSave(userId, current.revision, {
+      schema_version: 1,
+      save_data: structuredClone(revision.save_data),
+    });
+    this.appendAdminAuditLog(
+      admin,
+      "save.restored",
+      "save",
+      userId,
+      { revision: current.revision },
+      { revision: result.revision, restored_from: revisionId },
+      reason,
+    );
+    return result;
+  }
+
+  async adminUpdateFeatureFlag(
+    admin: AdminUser,
+    key: string,
+    enabled: boolean,
+    reason: string,
+  ): Promise<FeatureFlag> {
+    const existing = this.featureFlags.get(key);
+    if (!existing) {
+      throw notFound("Feature flag not found");
+    }
+    const before = { enabled: existing.enabled };
+    existing.enabled = enabled;
+    existing.updated_at = nowIso();
+    this.appendAdminAuditLog(
+      admin,
+      "feature_flag.changed",
+      "config",
+      key,
+      before,
+      { enabled },
+      reason,
+    );
+    return existing;
+  }
+
+  async adminUpdateServerConfig(
+    admin: AdminUser,
+    key: string,
+    value: unknown,
+    reason: string,
+  ): Promise<ServerConfigEntry | null> {
+    const existing = this.serverConfig.get(key);
+    if (!existing) return null;
+    const before = { value: existing.value };
+    existing.value = value;
+    existing.updated_at = nowIso();
+    this.appendAdminAuditLog(
+      admin,
+      "config.changed",
+      "config",
+      key,
+      before,
+      { value },
+      reason,
+    );
+    return existing;
   }
 
   private purgeUserData(userId: string): void {
