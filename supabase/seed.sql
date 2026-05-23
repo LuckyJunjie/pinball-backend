@@ -29,7 +29,18 @@ INSERT INTO server_config (key, value) VALUES
   ('score_hash_pepper', '"staging-dev-pepper-change-in-prod"'::jsonb),
   ('save_upload_rate_limit_per_hour', '60'::jsonb),
   ('password_reset_rate_limit_per_hour', '3'::jsonb),
-  ('environment', '"staging"'::jsonb)
+  ('environment', '"staging"'::jsonb),
+  ('ops_gate_checklist', (SELECT jsonb_agg(x) FROM (
+    SELECT jsonb_build_object(
+      'id', 'audit_log_enforced',
+      'label', 'Audit log enforced on admin mutations',
+      'required', true,
+      'completed', true,
+      'completed_at', null,
+      'completed_by', null,
+      'notes', 'Shipped with BL-013b'
+    ) AS x
+  ) t))
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 
 INSERT INTO score_validation_rules (map_id, mode, max_score, replay_required) VALUES

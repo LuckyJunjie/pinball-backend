@@ -48,6 +48,12 @@ import {
   handleAdminUpdateFeatureFlag,
   handleAdminUpdateServerConfig,
 } from "./handlers/admin_mutations.ts";
+import {
+  handleOpsChecklistComplete,
+  handleOpsChecklistReset,
+  handleOpsReadiness,
+  handlePublicLaunchGate,
+} from "./handlers/ops_gate.ts";
 import { assertClientVersionAllowed, assertNotInMaintenance } from "./middleware/guards.ts";
 
 export async function handleRequest(ctx: AppContext, request: Request): Promise<Response> {
@@ -64,6 +70,10 @@ export async function handleRequest(ctx: AppContext, request: Request): Promise<
 
     if (request.method === "GET" && path === "/v1/config/public") {
       return jsonResponse(await handlePublicConfig(ctx));
+    }
+
+    if (request.method === "GET" && path === "/v1/ops/public-launch-gate") {
+      return jsonResponse(await handlePublicLaunchGate(ctx, request));
     }
 
     if (request.method === "POST" && path === "/v1/auth/register") {
@@ -176,6 +186,22 @@ export async function handleRequest(ctx: AppContext, request: Request): Promise<
     if (request.method === "PUT" && adminConfigMatch) {
       return jsonResponse(
         await handleAdminUpdateServerConfig(ctx, request, decodeURIComponent(adminConfigMatch[1])),
+      );
+    }
+
+    if (request.method === "GET" && path === "/v1/admin/ops/readiness") {
+      return jsonResponse(await handleOpsReadiness(ctx, request));
+    }
+    const opsCompleteMatch = path.match(/^\/v1\/admin\/ops\/checklist\/([^/]+)\/complete$/);
+    if (request.method === "POST" && opsCompleteMatch) {
+      return jsonResponse(
+        await handleOpsChecklistComplete(ctx, request, decodeURIComponent(opsCompleteMatch[1])),
+      );
+    }
+    const opsResetMatch = path.match(/^\/v1\/admin\/ops\/checklist\/([^/]+)\/reset$/);
+    if (request.method === "POST" && opsResetMatch) {
+      return jsonResponse(
+        await handleOpsChecklistReset(ctx, request, decodeURIComponent(opsResetMatch[1])),
       );
     }
 

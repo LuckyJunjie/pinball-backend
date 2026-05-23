@@ -37,6 +37,12 @@ import type {
   AdminRole,
   AdminUser,
 } from "../lib/admin_types.ts";
+import {
+  DEFAULT_OPS_GATE_CHECKLIST,
+  evaluateOpsReadiness,
+  type OpsGateItem,
+  type OpsReadinessResponse,
+} from "../lib/ops_gate_types.ts";
 import { badRequest, conflict, forbidden, notFound, tooManyRequests, unauthorized } from "../lib/errors.ts";
 import { sha256Hex } from "../lib/hash.ts";
 import type {
@@ -151,6 +157,11 @@ export class MemoryStore implements Store {
     this.serverConfig.set("score_hash_pepper", {
       key: "score_hash_pepper",
       value: "staging-dev-pepper-change-in-prod",
+      updated_at: nowIso(),
+    });
+    this.serverConfig.set("ops_gate_checklist", {
+      key: "ops_gate_checklist",
+      value: structuredClone(DEFAULT_OPS_GATE_CHECKLIST),
       updated_at: nowIso(),
     });
     this.serverConfig.set("password_reset_rate_limit_per_hour", {
@@ -1077,6 +1088,84 @@ export class MemoryStore implements Store {
       reason,
     );
     return existing;
+  }
+
+  private getOpsGateChecklist(): OpsGateItem[] {
+    const entry = this.serverConfig.get("ops_gate_checklist");
+    if (!entry) {
+      return structuredClone(DEFAULT_OPS_GATE_CHECKLIST);
+    }
+    return structuredClone(entry.value as OpsGateItem[]);
+  }
+
+  private setOpsGateChecklist(checklist: OpsGateItem[]): OpsReadinessResponse {
+    const entry = this.serverConfig.get("ops_gate_checklist");
+    if (entry) {
+      entry.value = structuredClone(checklist);
+      entry.updated_at = nowIso();
+    } else {
+      this.serverConfig.set("ops_gate_checklist", {
+        key: "ops_gate_checklist",
+        value: structuredClone(checklist),
+        updated_at: nowIso(),
+      });
+    }
+    return evaluateOpsReadiness(checklist);
+  }
+
+  async getOpsReadiness(): Promise<OpsReadinessResponse> {
+    return evaluateOpsReadiness(this.getOpsGateChecklist());
+  }
+
+  async completeOpsGateItem(
+    admin: AdminUser,
+    itemId: string,
+    reason: string,
+    notes: string | null,
+  ): Promise<OpsReadinessResponse | null> {
+    const checklist = this.getOpsGateChecklist();
+    const item = checklist.find((row) => row.id === itemId);
+    if (!item) return null;
+    const before = { completed: item.completed };
+    item.completed = true;
+    item.completed_at = nowIso();
+    item.completed_by = admin.auth_user_id;
+    item.notes = notes;
+    this.appendAdminAuditLog(
+      admin,
+      "ops_gate.completed",
+      "ops_gate",
+      itemId,
+      before,
+      { completed: true, notes },
+      reason,
+    );
+    return this.setOpsGateChecklist(checklist);
+  }
+
+  async resetOpsGateItem(
+    admin: AdminUser,
+    itemId: string,
+    reason: string,
+  ): Promise<OpsReadinessResponse | null> {
+    const checklist = this.getOpsGateChecklist();
+    const item = checklist.find((row) => row.id === itemId);
+    if (!item) return null;
+    const before = { completed: item.completed };
+    item.completed = false;
+    item.completed_at = null;
+    item.completed_by = null;
+    item.notes = null;
+    this.appendAdminAuditLog(
+      admin,
+      "ops_gate.reset",
+      "ops_gate",
+      itemId,
+      before,
+      { completed: false },
+      reason,
+    );
+    return this.setOpsGateChecklist(checklist);
   }
 
   private purgeUserData(userId: string): void {

@@ -37,7 +37,7 @@ Legend: **Done** | **Partial** | **Todo**
 | --- | --- | --- |
 | BL-013a | Admin RBAC + audit | Done | `/v1/admin/*` read routes, `admin_auth.ts`, viewer RBAC |
 | BL-013b | Admin console API | Done | Moderation mutations, audit log, `005_admin_moderation.sql` |
-| BL-011b | Production ops gate checklist | Todo |
+| BL-011b | Production ops gate checklist | Done | `docs/OPS_GATE.md`, `/v1/admin/ops/*`, public gate endpoint |
 | BL-019 | Privacy/consent enforcement | Todo |
 | BL-020 | Golden replay CI | Todo |
 

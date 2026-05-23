@@ -32,6 +32,7 @@ import type {
   AdminReplayDetailResponse,
   AdminUser,
 } from "../lib/admin_types.ts";
+import type { OpsReadinessResponse } from "../lib/ops_gate_types.ts";
 
 export interface RateLimitBucket {
   bucket_key: string;
@@ -177,6 +178,20 @@ export interface Store {
     value: unknown,
     reason: string,
   ): Promise<ServerConfigEntry | null>;
+
+  // Ops gate (BL-011b)
+  getOpsReadiness(): Promise<OpsReadinessResponse>;
+  completeOpsGateItem(
+    admin: AdminUser,
+    itemId: string,
+    reason: string,
+    notes: string | null,
+  ): Promise<OpsReadinessResponse | null>;
+  resetOpsGateItem(
+    admin: AdminUser,
+    itemId: string,
+    reason: string,
+  ): Promise<OpsReadinessResponse | null>;
 }
 
 export interface AppConfig {

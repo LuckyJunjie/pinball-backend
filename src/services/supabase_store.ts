@@ -38,6 +38,8 @@ import type {
   AdminReplayDetailResponse,
   AdminUser,
 } from "../lib/admin_types.ts";
+import type { OpsReadinessResponse } from "../lib/ops_gate_types.ts";
+import { DEFAULT_OPS_GATE_CHECKLIST, evaluateOpsReadiness, type OpsGateItem } from "../lib/ops_gate_types.ts";
 import { etagForRevision, SaveRevisionConflictError } from "../lib/save_types.ts";
 import { badRequest, conflict, notFound, serviceUnavailable, unauthorized } from "../lib/errors.ts";
 import { sha256Hex } from "../lib/hash.ts";
@@ -1016,6 +1018,77 @@ export class SupabaseStore implements Store {
       reason,
     );
     return { ...existing, value, updated_at: new Date().toISOString() };
+  }
+
+  private async loadOpsGateChecklist(): Promise<OpsGateItem[]> {
+    const entry = await this.getServerConfig("ops_gate_checklist");
+    if (!entry) {
+      return structuredClone(DEFAULT_OPS_GATE_CHECKLIST);
+    }
+    return structuredClone(entry.value as OpsGateItem[]);
+  }
+
+  private async saveOpsGateChecklist(checklist: OpsGateItem[]): Promise<OpsReadinessResponse> {
+    const client = this.requireClient();
+    await client.from("server_config").upsert({
+      key: "ops_gate_checklist",
+      value: checklist,
+      updated_at: new Date().toISOString(),
+    });
+    return evaluateOpsReadiness(checklist);
+  }
+
+  async getOpsReadiness(): Promise<OpsReadinessResponse> {
+    return evaluateOpsReadiness(await this.loadOpsGateChecklist());
+  }
+
+  async completeOpsGateItem(
+    admin: AdminUser,
+    itemId: string,
+    reason: string,
+    notes: string | null,
+  ): Promise<OpsReadinessResponse | null> {
+    const checklist = await this.loadOpsGateChecklist();
+    const item = checklist.find((row) => row.id === itemId);
+    if (!item) return null;
+    item.completed = true;
+    item.completed_at = new Date().toISOString();
+    item.completed_by = admin.auth_user_id;
+    item.notes = notes;
+    await this.appendAdminAuditLog(
+      admin,
+      "ops_gate.completed",
+      "ops_gate",
+      itemId,
+      { completed: false },
+      { completed: true, notes },
+      reason,
+    );
+    return this.saveOpsGateChecklist(checklist);
+  }
+
+  async resetOpsGateItem(
+    admin: AdminUser,
+    itemId: string,
+    reason: string,
+  ): Promise<OpsReadinessResponse | null> {
+    const checklist = await this.loadOpsGateChecklist();
+    const item = checklist.find((row) => row.id === itemId);
+    if (!item) return null;
+    await this.appendAdminAuditLog(
+      admin,
+      "ops_gate.reset",
+      "ops_gate",
+      itemId,
+      { completed: item.completed },
+      { completed: false },
+      reason,
+    );
+    item.completed = false;
+    item.completed_at = null;
+    item.completed_by = null;
+    item.notes = null;
+    return this.saveOpsGateChecklist(checklist);
   }
 
   private toSession(
