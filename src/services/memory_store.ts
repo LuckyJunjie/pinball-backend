@@ -237,6 +237,23 @@ export class MemoryStore implements Store {
       updated_at: nowIso(),
     });
 
+    const adminUserId = "00000000-0000-4000-8000-000000000099";
+    this.users.set("admin@pinball.local", {
+      id: adminUserId,
+      email: "admin@pinball.local",
+      password: "admin123",
+      email_verified: true,
+    });
+    this.profiles.set(adminUserId, {
+      id: adminUserId,
+      display_name: "ADMIN",
+      tos_version: "2026-05-01",
+      privacy_version: "2026-05-01",
+      created_at: nowIso(),
+      updated_at: nowIso(),
+    });
+    this.assignAdminRole(adminUserId, "liveops");
+
     const demoEntries: LeaderboardEntry[] = [
       {
         id: "entry-1",

@@ -42,6 +42,16 @@ Legend: **Done** | **Partial** | **Todo**
 | BL-012 | Weekly board rotation | Done | `weekly_classic` alias, rotate admin route |
 | BL-020 | Golden replay CI | Done | `tests/integration/golden_submit_test.ts` |
 
+## Wave 4 — Web GUI (same repo)
+
+| ID | Title | Status | Location |
+| --- | --- | --- | --- |
+| BL-021 | Player web portal | Done | `web/player/`, register/login/leaderboards |
+| BL-013a/b GUI | Admin portal v1 | Partial | `web/admin/`, metrics/search/ban/audit/ops gate |
+| BL-014 | Web replay viewer | Todo | Future page under `web/` |
+
+Static assets served by `src/static_server.ts` before `/v1/*` routing. See `tests/unit/web_static_test.ts`.
+
 ## Client dependency (game repo)
 
 | ID | Title | Status | Repo |
@@ -62,6 +72,7 @@ Legend: **Done** | **Partial** | **Todo**
 | Privacy (BL-019) | `tests/unit/privacy_consent_test.ts` |
 | Weekly boards (BL-012) | `tests/unit/weekly_boards_test.ts` |
 | Golden replay (BL-020) | `tests/integration/golden_submit_test.ts` |
+| Web static (BL-021) | `tests/unit/web_static_test.ts` |
 | Leaderboards | `tests/unit/v1_api_test.ts` |
 | Rate limits | `tests/unit/v1_api_test.ts` |
 | Replays (BL-008) | `tests/unit/replays_test.ts` |

@@ -4,7 +4,9 @@ Guidance for AI coding agents working in this repository.
 
 ## Context
 
-Backend for **Pinball Experience** (Godot 4.5.1 client). Implements the stable `/v1/*` API defined in the game repo's `docs/backend/server-design.md`. Client must never call Supabase directly — only this API.
+Backend for **Pinball Experience** (Godot 4.5.1 client). Implements the stable `/v1/*` API **and browser GUI** (`web/`) defined in the game repo's `docs/backend/server-design.md`. Client must never call Supabase directly — only this API.
+
+**Two repos:** `pinball-experience` (game) + `pinball-backend` (API + player/admin web portals). No third admin project.
 
 ## Canonical specs (game repo)
 
@@ -36,7 +38,7 @@ supabase functions serve v1 --env-file .env.local
 
 ## Architecture rules
 
-1. **Single router** — `src/app.ts` dispatches all `/v1/*` routes; Edge Function re-exports via `supabase/functions/v1/index.ts`.
+1. **Single router** — `src/app.ts` serves `web/` static assets then dispatches `/v1/*`; Edge Function re-exports via `supabase/functions/v1/index.ts`.
 2. **Store interface** — `src/services/store.ts` defines `Store`; use `MemoryStore` in tests, `SupabaseStore` in production.
 3. **No Redis in v1** — rate limits use Postgres `rate_limit_buckets` + `increment_rate_limit` RPC.
 4. **Launch gates** — public leaderboard write and replay upload stay disabled until BL-009 + BL-011b + BL-019 (see runbook).

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Admin Portal — Pinball</title>
+  <link rel="stylesheet" href="/css/theme.css">
+</head>
+<body>
+  <div class="layout">
+    <header class="site-header">
+      <div class="logo">Pinball <span>Admin</span></div>
+      <nav class="nav-links">
+        <a href="/">Home</a>
+        <a href="/player/">Player</a>
+        <button type="button" class="secondary hidden" id="btn-logout">Sign out</button>
+      </nav>
+    </header>
+
+    <div id="auth-panel" class="card" style="max-width:420px">
+      <h2>Admin sign in</h2>
+      <p class="muted">Requires a profile with <code>liveops</code> or <code>admin</code> role.</p>
+      <div id="login-error" class="error hidden"></div>
+      <label for="login-email">Email</label>
+      <input id="login-email" type="email" autocomplete="username" value="admin@pinball.local">
+      <label for="login-password">Password</label>
+      <input id="login-password" type="password" autocomplete="current-password" value="admin123">
+      <button type="button" id="btn-login">Sign in</button>
+    </div>
+
+    <div id="admin-panel" class="hidden">
+      <div class="card">
+        <h2>Dashboard</h2>
+        <div id="metrics-error" class="error hidden"></div>
+        <div id="metrics" class="metric-grid"></div>
+        <button type="button" id="btn-refresh-metrics" class="secondary" style="margin-top:12px">Refresh</button>
+      </div>
+
+      <div class="card">
+        <h2>Player search</h2>
+        <div id="players-error" class="error hidden"></div>
+        <label for="player-query">Email or display name</label>
+        <input id="player-query" type="search" placeholder="demo">
+        <button type="button" id="btn-search-players">Search</button>
+        <table id="players-table" class="hidden" style="margin-top:16px">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Email</th>
+              <th>Display</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="players-body"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Audit log</h2>
+        <div id="audit-error" class="error hidden"></div>
+        <button type="button" id="btn-load-audit" class="secondary">Load recent events</button>
+        <table id="audit-table" class="hidden" style="margin-top:16px">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Actor</th>
+              <th>Action</th>
+              <th>Target</th>
+            </tr>
+          </thead>
+          <tbody id="audit-body"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Ops gate</h2>
+        <div id="ops-error" class="error hidden"></div>
+        <p id="ops-status" class="muted"></p>
+        <button type="button" id="btn-ops-check">Check public launch gate</button>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="/js/admin.js"></script>
+</body>
+</html>

@@ -56,11 +56,17 @@ import {
   handlePublicLaunchGate,
 } from "./handlers/ops_gate.ts";
 import { assertClientVersionAllowed, assertNotInMaintenance } from "./middleware/guards.ts";
+import { tryServeStatic } from "./static_server.ts";
 
 export async function handleRequest(ctx: AppContext, request: Request): Promise<Response> {
   try {
     const url = new URL(request.url);
     const path = normalizePath(url.pathname);
+
+    const staticResponse = await tryServeStatic(path, request.method);
+    if (staticResponse) {
+      return staticResponse;
+    }
 
     await assertNotInMaintenance(ctx);
     await assertClientVersionAllowed(ctx, getClientVersion(request));
