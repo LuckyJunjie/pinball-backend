@@ -35,7 +35,7 @@ Legend: **Done** | **Partial** | **Todo**
 
 | ID | Title | Status |
 | --- | --- | --- |
-| BL-013a | Admin RBAC + audit | Todo |
+| BL-013a | Admin RBAC + audit | Done | `/v1/admin/*` read routes, `admin_auth.ts`, viewer RBAC |
 | BL-013b | Admin console API | Todo |
 | BL-011b | Production ops gate checklist | Todo |
 | BL-019 | Privacy/consent enforcement | Todo |
@@ -55,6 +55,7 @@ Legend: **Done** | **Partial** | **Todo**
 | Config / flags | `tests/unit/v1_api_test.ts` |
 | Auth flow | `tests/unit/v1_api_test.ts`, `tests/unit/email_verification_test.ts`, `tests/unit/password_reset_test.ts` |
 | GDPR (BL-005d) | `tests/unit/gdpr_test.ts` |
+| Admin read (BL-013a) | `tests/unit/admin_test.ts` |
 | Leaderboards | `tests/unit/v1_api_test.ts` |
 | Rate limits | `tests/unit/v1_api_test.ts` |
 | Replays (BL-008) | `tests/unit/replays_test.ts` |

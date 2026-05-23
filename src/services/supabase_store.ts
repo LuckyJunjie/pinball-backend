@@ -30,6 +30,14 @@ import type {
   GdprExportResponse,
 } from "../lib/gdpr_types.ts";
 import { GDPR_DELETE_SCHEDULED_MESSAGE, scheduledHardDeleteAt } from "../lib/gdpr_types.ts";
+import type {
+  AdminAuditLogEntry,
+  AdminDashboardMetrics,
+  AdminPlayerDetail,
+  AdminPlayerSummary,
+  AdminReplayDetailResponse,
+  AdminUser,
+} from "../lib/admin_types.ts";
 import { etagForRevision, SaveRevisionConflictError } from "../lib/save_types.ts";
 import { badRequest, conflict, notFound, serviceUnavailable, unauthorized } from "../lib/errors.ts";
 import { sha256Hex } from "../lib/hash.ts";
@@ -672,6 +680,142 @@ export class SupabaseStore implements Store {
     if (error) {
       throw serviceUnavailable(error.message);
     }
+  }
+
+  async getAdminUser(authUserId: string): Promise<AdminUser | null> {
+    const client = this.requireClient();
+    const { data } = await client.from("admin_users")
+      .select("*")
+      .eq("auth_user_id", authUserId)
+      .maybeSingle();
+    return data as AdminUser | null;
+  }
+
+  async getAdminDashboardMetrics(): Promise<AdminDashboardMetrics> {
+    const client = this.requireClient();
+    const [profiles, entries, replays, gdpr, reports] = await Promise.all([
+      client.from("profiles").select("id", { count: "exact", head: true }),
+      client.from("leaderboard_entries").select("id", { count: "exact", head: true }),
+      client.from("replays").select("id", { count: "exact", head: true }),
+      client.from("gdpr_delete_requests").select("id", { count: "exact", head: true }).eq("status", "pending_soft"),
+      client.from("abuse_reports").select("id", { count: "exact", head: true }).eq("status", "open"),
+    ]);
+    return {
+      total_users: profiles.count ?? 0,
+      total_leaderboard_entries: entries.count ?? 0,
+      total_replays: replays.count ?? 0,
+      pending_gdpr_deletions: gdpr.count ?? 0,
+      open_abuse_reports: reports.count ?? 0,
+    };
+  }
+
+  async searchAdminPlayers(
+    query: string,
+    limit: number,
+    offset: number,
+  ): Promise<{ players: AdminPlayerSummary[]; total: number }> {
+    const client = this.requireClient();
+    let request = client.from("profiles").select("*", { count: "exact" });
+    if (query) {
+      request = request.or(`display_name.ilike.%${query}%,id.eq.${query}`);
+    }
+    const { data, count } = await request
+      .order("created_at", { ascending: false })
+      .range(offset, offset + limit - 1);
+    const players: AdminPlayerSummary[] = [];
+    for (const row of data ?? []) {
+      const profile = row as Profile;
+      const { data: authData } = await client.auth.admin.getUserById(profile.id);
+      players.push({
+        user_id: profile.id,
+        email: authData.user?.email ?? "",
+        display_name: profile.display_name,
+        created_at: profile.created_at,
+        email_verified: authData.user
+          ? SupabaseStore.isUserEmailVerified(authData.user)
+          : false,
+      });
+    }
+    return { players, total: count ?? players.length };
+  }
+
+  async getAdminPlayerDetail(userId: string): Promise<AdminPlayerDetail | null> {
+    const profile = await this.getProfile(userId);
+    if (!profile) return null;
+    const client = this.requireClient();
+    const { data: authData } = await client.auth.admin.getUserById(userId);
+    if (!authData.user) return null;
+    const save = await this.getPlayerSave(userId);
+    const { data: entries } = await client.from("leaderboard_entries")
+      .select("*")
+      .eq("user_id", userId)
+      .order("submitted_at", { ascending: false })
+      .limit(10);
+    const { count: replayCount } = await client.from("replays")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", userId);
+    const gdpr_status = await this.getAccountDeletionStatus(userId);
+    return {
+      user: {
+        user_id: userId,
+        email: authData.user.email ?? "",
+        display_name: profile.display_name,
+        created_at: profile.created_at,
+        email_verified: SupabaseStore.isUserEmailVerified(authData.user),
+      },
+      profile,
+      save,
+      recent_entries: (entries ?? []) as LeaderboardEntry[],
+      replay_count: replayCount ?? 0,
+      gdpr_status,
+    };
+  }
+
+  async listAdminBoardEntries(
+    boardId: string,
+    validationStatus: string | undefined,
+    limit: number,
+    offset: number,
+  ): Promise<{ entries: LeaderboardEntry[]; total: number } | null> {
+    const board = await this.getBoard(boardId);
+    if (!board) return null;
+    const client = this.requireClient();
+    let request = client.from("leaderboard_entries").select("*", { count: "exact" }).eq("board_id", boardId);
+    if (validationStatus) {
+      request = request.eq("validation_status", validationStatus);
+    }
+    const { data, count } = await request
+      .order("score", { ascending: false })
+      .order("submitted_at", { ascending: true })
+      .range(offset, offset + limit - 1);
+    return { entries: (data ?? []) as LeaderboardEntry[], total: count ?? 0 };
+  }
+
+  async getAdminReplayDetail(replayId: string): Promise<AdminReplayDetailResponse | null> {
+    const client = this.requireClient();
+    const { data } = await client.from("replays").select("*").eq("id", replayId).maybeSingle();
+    if (!data) return null;
+    const replay = data as Replay;
+    const { storage_key: _storageKey, ...meta } = replay;
+    return {
+      replay: meta,
+      download_available: replay.validation_status === "accepted",
+    };
+  }
+
+  async listAdminAuditLog(
+    limit: number,
+    offset: number,
+  ): Promise<{ entries: AdminAuditLogEntry[]; total: number }> {
+    const client = this.requireClient();
+    const { data, count } = await client.from("admin_audit_log")
+      .select("*", { count: "exact" })
+      .order("created_at", { ascending: false })
+      .range(offset, offset + limit - 1);
+    return {
+      entries: (data ?? []) as AdminAuditLogEntry[],
+      total: count ?? 0,
+    };
   }
 
   private toSession(

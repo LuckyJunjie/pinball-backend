@@ -24,6 +24,14 @@ import type {
   GdprDeleteStatusResponse,
   GdprExportResponse,
 } from "../lib/gdpr_types.ts";
+import type {
+  AdminAuditLogEntry,
+  AdminDashboardMetrics,
+  AdminPlayerDetail,
+  AdminPlayerSummary,
+  AdminReplayDetailResponse,
+  AdminUser,
+} from "../lib/admin_types.ts";
 
 export interface RateLimitBucket {
   bucket_key: string;
@@ -118,6 +126,27 @@ export interface Store {
   getAccountDeletionStatus(userId: string): Promise<GdprDeleteStatusResponse | null>;
   processDueAccountDeletions(now?: Date): Promise<number>;
   isAccountPendingDeletion(userId: string): Promise<boolean>;
+
+  // Admin read-only (BL-013a)
+  getAdminUser(authUserId: string): Promise<AdminUser | null>;
+  getAdminDashboardMetrics(): Promise<AdminDashboardMetrics>;
+  searchAdminPlayers(
+    query: string,
+    limit: number,
+    offset: number,
+  ): Promise<{ players: AdminPlayerSummary[]; total: number }>;
+  getAdminPlayerDetail(userId: string): Promise<AdminPlayerDetail | null>;
+  listAdminBoardEntries(
+    boardId: string,
+    validationStatus: string | undefined,
+    limit: number,
+    offset: number,
+  ): Promise<{ entries: LeaderboardEntry[]; total: number } | null>;
+  getAdminReplayDetail(replayId: string): Promise<AdminReplayDetailResponse | null>;
+  listAdminAuditLog(
+    limit: number,
+    offset: number,
+  ): Promise<{ entries: AdminAuditLogEntry[]; total: number }>;
 }
 
 export interface AppConfig {

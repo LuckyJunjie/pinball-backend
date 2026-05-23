@@ -28,6 +28,15 @@ import type {
   GdprDeleteStatus,
 } from "../lib/gdpr_types.ts";
 import { GDPR_DELETE_SCHEDULED_MESSAGE, scheduledHardDeleteAt } from "../lib/gdpr_types.ts";
+import type {
+  AdminAuditLogEntry,
+  AdminDashboardMetrics,
+  AdminPlayerDetail,
+  AdminPlayerSummary,
+  AdminReplayDetailResponse,
+  AdminRole,
+  AdminUser,
+} from "../lib/admin_types.ts";
 import { badRequest, conflict, notFound, tooManyRequests, unauthorized } from "../lib/errors.ts";
 import { sha256Hex } from "../lib/hash.ts";
 import type {
@@ -69,6 +78,8 @@ export class MemoryStore implements Store {
     completed_at: string | null;
     reason?: string;
   }>();
+  private adminUsers = new Map<string, AdminUser>();
+  private adminAuditLog: AdminAuditLogEntry[] = [];
   private clientVersionPolicy: ClientVersionPolicy = {
     min_supported_client_version: "1.1.0",
     recommended_client_version: "1.2.0",
@@ -120,6 +131,7 @@ export class MemoryStore implements Store {
       ["password_reset_enabled", true],
       ["gdpr_export_enabled", true],
       ["gdpr_delete_enabled", true],
+      ["admin_api_enabled", true],
     ];
     for (const [key, enabled] of flags) {
       this.featureFlags.set(key, { key, enabled, value: null, updated_at: nowIso() });
@@ -751,6 +763,132 @@ export class MemoryStore implements Store {
   async isAccountPendingDeletion(userId: string): Promise<boolean> {
     const record = this.gdprDeleteRequests.get(userId);
     return record?.status === "pending_soft";
+  }
+
+  /** Test helper — grant admin role to an auth user id. */
+  assignAdminRole(authUserId: string, role: AdminRole = "viewer"): AdminUser {
+    const admin: AdminUser = {
+      id: crypto.randomUUID(),
+      auth_user_id: authUserId,
+      role,
+      created_at: nowIso(),
+    };
+    this.adminUsers.set(authUserId, admin);
+    return admin;
+  }
+
+  async getAdminUser(authUserId: string): Promise<AdminUser | null> {
+    return this.adminUsers.get(authUserId) ?? null;
+  }
+
+  async getAdminDashboardMetrics(): Promise<AdminDashboardMetrics> {
+    let pendingGdpr = 0;
+    for (const record of this.gdprDeleteRequests.values()) {
+      if (record.status === "pending_soft") pendingGdpr++;
+    }
+    return {
+      total_users: this.users.size,
+      total_leaderboard_entries: this.entries.size,
+      total_replays: this.replays.size,
+      pending_gdpr_deletions: pendingGdpr,
+      open_abuse_reports: 0,
+    };
+  }
+
+  async searchAdminPlayers(
+    query: string,
+    limit: number,
+    offset: number,
+  ): Promise<{ players: AdminPlayerSummary[]; total: number }> {
+    const normalized = query.toLowerCase();
+    const all: AdminPlayerSummary[] = [];
+    for (const user of this.users.values()) {
+      const profile = this.profiles.get(user.id);
+      const haystack = `${user.email} ${profile?.display_name ?? ""}`.toLowerCase();
+      if (normalized && !haystack.includes(normalized)) {
+        continue;
+      }
+      all.push({
+        user_id: user.id,
+        email: user.email,
+        display_name: profile?.display_name ?? null,
+        created_at: profile?.created_at ?? nowIso(),
+        email_verified: user.email_verified,
+      });
+    }
+    all.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return {
+      players: all.slice(offset, offset + limit),
+      total: all.length,
+    };
+  }
+
+  async getAdminPlayerDetail(userId: string): Promise<AdminPlayerDetail | null> {
+    const user = this.findUserRecord(userId);
+    if (!user) return null;
+    const profile = this.profiles.get(userId) ?? null;
+    const save = await this.getPlayerSave(userId);
+    const recent_entries = [...this.entries.values()]
+      .filter((entry) => entry.user_id === userId)
+      .sort((a, b) => b.submitted_at.localeCompare(a.submitted_at))
+      .slice(0, 10);
+    const replay_count = [...this.replays.values()].filter((replay) => replay.user_id === userId).length;
+    const gdpr_status = await this.getAccountDeletionStatus(userId);
+    return {
+      user: {
+        user_id: user.id,
+        email: user.email,
+        display_name: profile?.display_name ?? null,
+        created_at: profile?.created_at ?? nowIso(),
+        email_verified: user.email_verified,
+      },
+      profile,
+      save,
+      recent_entries,
+      replay_count,
+      gdpr_status,
+    };
+  }
+
+  async listAdminBoardEntries(
+    boardId: string,
+    validationStatus: string | undefined,
+    limit: number,
+    offset: number,
+  ): Promise<{ entries: LeaderboardEntry[]; total: number } | null> {
+    if (!this.boards.has(boardId)) return null;
+    let entries = [...this.entries.values()].filter((entry) => entry.board_id === boardId);
+    if (validationStatus) {
+      entries = entries.filter((entry) => entry.validation_status === validationStatus);
+    }
+    entries.sort((a, b) =>
+      b.score === a.score ? a.submitted_at.localeCompare(b.submitted_at) : b.score - a.score
+    );
+    return {
+      entries: entries.slice(offset, offset + limit),
+      total: entries.length,
+    };
+  }
+
+  async getAdminReplayDetail(replayId: string): Promise<AdminReplayDetailResponse | null> {
+    const replay = this.replays.get(replayId);
+    if (!replay) return null;
+    const { storage_key: _storageKey, ...meta } = replay;
+    return {
+      replay: meta,
+      download_available: replay.validation_status === "accepted" && this.replayBodies.has(replayId),
+    };
+  }
+
+  async listAdminAuditLog(
+    limit: number,
+    offset: number,
+  ): Promise<{ entries: AdminAuditLogEntry[]; total: number }> {
+    const sorted = [...this.adminAuditLog].sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return {
+      entries: sorted.slice(offset, offset + limit),
+      total: sorted.length,
+    };
   }
 
   private purgeUserData(userId: string): void {

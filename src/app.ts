@@ -31,6 +31,14 @@ import {
   handleGdprDeleteStatus,
   handleGdprExport,
 } from "./handlers/gdpr.ts";
+import {
+  handleAdminAuditLog,
+  handleAdminBoardEntries,
+  handleAdminDashboardMetrics,
+  handleAdminPlayerDetail,
+  handleAdminReplayDetail,
+  handleAdminSearchPlayers,
+} from "./handlers/admin.ts";
 import { assertClientVersionAllowed, assertNotInMaintenance } from "./middleware/guards.ts";
 
 export async function handleRequest(ctx: AppContext, request: Request): Promise<Response> {
@@ -85,6 +93,34 @@ export async function handleRequest(ctx: AppContext, request: Request): Promise<
     }
     if (request.method === "POST" && path === "/v1/me/delete") {
       return jsonResponse(await handleGdprDeleteRequest(ctx, request));
+    }
+
+    if (request.method === "GET" && path === "/v1/admin/dashboard/metrics") {
+      return jsonResponse(await handleAdminDashboardMetrics(ctx, request));
+    }
+    if (request.method === "GET" && path === "/v1/admin/players") {
+      return jsonResponse(await handleAdminSearchPlayers(ctx, request, url));
+    }
+    const adminPlayerMatch = path.match(/^\/v1\/admin\/players\/([^/]+)$/);
+    if (request.method === "GET" && adminPlayerMatch) {
+      return jsonResponse(
+        await handleAdminPlayerDetail(ctx, request, decodeURIComponent(adminPlayerMatch[1])),
+      );
+    }
+    const adminBoardEntriesMatch = path.match(/^\/v1\/admin\/boards\/([^/]+)\/entries$/);
+    if (request.method === "GET" && adminBoardEntriesMatch) {
+      return jsonResponse(
+        await handleAdminBoardEntries(ctx, request, decodeURIComponent(adminBoardEntriesMatch[1]), url),
+      );
+    }
+    const adminReplayMatch = path.match(/^\/v1\/admin\/replays\/([^/]+)$/);
+    if (request.method === "GET" && adminReplayMatch) {
+      return jsonResponse(
+        await handleAdminReplayDetail(ctx, request, decodeURIComponent(adminReplayMatch[1])),
+      );
+    }
+    if (request.method === "GET" && path === "/v1/admin/audit-log") {
+      return jsonResponse(await handleAdminAuditLog(ctx, request, url));
     }
 
     if (request.method === "GET" && path === "/v1/leaderboards/boards") {
